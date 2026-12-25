@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Administrador general de la plataforma.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["super_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "CitySector": {
+      "title": "CitySector",
+      "description": "Sector reutilizable creado una vez por ciudad para que nuevas empresas lo hereden.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "city": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 60 },
+        "name": { "type": "string", "maxLength": 100 },
+        "zoneType": { "type": "string", "enum": ["same", "near", "far"] },
+        "centerLat": { "type": "number" },
+        "centerLng": { "type": "number" },
+        "radiusKm": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "city", "country", "name", "zoneType", "centerLat", "centerLng", "radiusKm"]
+    },
+    "Company": {
+      "title": "Company",
+      "description": "Empresa independiente de domicilios con enlace único, QR, colores y tarifas.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 60 },
+        "currency": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["active", "paused", "blocked"] },
+        "plan": { "type": "string", "enum": ["starter", "pro", "enterprise"] },
+        "primaryColor": { "type": "string", "maxLength": 20 },
+        "secondaryColor": { "type": "string", "maxLength": 20 },
+        "managerUid": { "type": "string", "maxLength": 128 },
+        "managerName": { "type": "string", "maxLength": 120 },
+        "baseLat": { "type": "number" },
+        "baseLng": { "type": "number" },
+        "baseAddress": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "slug", "name", "city", "country", "currency", "status", "plan", "primaryColor", "managerUid"]
+    },
+    "DeliveryOrder": {
+      "title": "DeliveryOrder",
+      "description": "Pedido de restaurante o mandado personalizado con desglose de tarifa y códigos de seguridad.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companySlug": { "type": "string", "maxLength": 80 },
+        "orderCode": { "type": "string", "maxLength": 32 },
+        "status": {
+          "type": "string",
+          "enum": ["pending_restaurant", "preparing", "ready", "assigned", "picked_up", "stranded", "handoff_pending", "delivered", "cancelled"]
+        },
+        "orderType": { "type": "string", "enum": ["restaurant", "errand"] },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "paymentMethod": { "type": "string", "enum": ["efectivo", "nequi", "transferencia", "contraentrega"] },
+        "pickupCode": { "type": "string", "maxLength": 4, "pattern": "^[0-9]{4}$" },
+        "deliveryCode": { "type": "string", "maxLength": 4, "pattern": "^[0-9]{4}$" },
+        "totalAmount": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "tipAmount": { "type": "number" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "companyId", "orderCode", "status", "orderType", "customerName", "paymentMethod", "pickupCode", "deliveryCode", "totalAmount", "deliveryFee", "ownerUid"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Mensaje de minichat interno sin exponer números telefónicos.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": { "type": "string", "enum": ["cliente", "domiciliario", "restaurante", "gerente"] },
+        "senderName": { "type": "string", "maxLength": 100 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "text": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "senderRole", "senderName", "senderUid", "text", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registro inmutable de acciones, correcciones automáticas anti-error, cancelaciones y autorizaciones.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "action": { "type": "string", "maxLength": 120 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "companyId", "actorUid", "actorRole", "action", "detail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Administradores generales autorizados de la plataforma."
+    },
+    "/cities/{cityId}/sectors/{sectorId}": {
+      "schema": { "$ref": "#/entities/CitySector" },
+      "description": "Sectores base por ciudad heredados automáticamente por cada empresa."
+    },
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/Company" },
+      "description": "Empresas independientes registradas en DomiYa."
+    },
+    "/companies/{companyId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/DeliveryOrder" },
+      "description": "Pedidos de la empresa aislados por tenant."
+    },
+    "/companies/{companyId}/orders/{orderId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Minichat en vivo asociado a un pedido sin revelar teléfonos."
+    },
+    "/companies/{companyId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Registro inmutable de auditoría por empresa."
+    }
+  }
+}

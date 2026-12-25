@@ -1,0 +1,196 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'ericksantiagoenriquezgamboa9@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isCompanyManager(companyId) {
+      return isVerified() && (
+        isAdmin() ||
+        get(/databases/$(database)/documents/companies/$(companyId)).data.managerUid == request.auth.uid
+      );
+    }
+
+    function isValidCompany(data) {
+      return data.keys().hasAll(['id', 'slug', 'name', 'city', 'country', 'currency', 'status', 'plan', 'primaryColor', 'managerUid']) &&
+        data.keys().hasOnly(['id', 'slug', 'name', 'city', 'country', 'currency', 'status', 'plan', 'primaryColor', 'secondaryColor', 'managerUid', 'managerName', 'baseLat', 'baseLng', 'baseAddress', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 80 && data.slug.matches('^[a-z0-9\\-]+$') &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
+        data.country is string && data.country.size() >= 2 && data.country.size() <= 60 &&
+        data.currency is string && data.currency.size() >= 2 && data.currency.size() <= 10 &&
+        data.status in ['active', 'paused', 'blocked'] &&
+        data.plan in ['starter', 'pro', 'enterprise'] &&
+        data.primaryColor is string && data.primaryColor.size() <= 20 &&
+        data.managerUid is string && data.managerUid.size() <= 128;
+    }
+
+    function isValidSector(data) {
+      return data.keys().hasAll(['id', 'city', 'country', 'name', 'zoneType', 'centerLat', 'centerLng', 'radiusKm']) &&
+        data.keys().hasOnly(['id', 'city', 'country', 'name', 'zoneType', 'centerLat', 'centerLng', 'radiusKm', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.city is string && data.city.size() <= 80 &&
+        data.country is string && data.country.size() <= 60 &&
+        data.name is string && data.name.size() <= 100 &&
+        data.zoneType in ['same', 'near', 'far'] &&
+        data.centerLat is number && data.centerLng is number &&
+        data.radiusKm is number && data.radiusKm > 0 && data.radiusKm <= 50;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['id', 'companyId', 'orderCode', 'status', 'orderType', 'customerName', 'paymentMethod', 'pickupCode', 'deliveryCode', 'totalAmount', 'deliveryFee', 'ownerUid']) &&
+        data.keys().hasOnly(['id', 'companyId', 'companySlug', 'orderCode', 'status', 'orderType', 'customerName', 'paymentMethod', 'pickupCode', 'deliveryCode', 'totalAmount', 'deliveryFee', 'tipAmount', 'ownerUid', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.companyId) &&
+        data.orderCode is string && data.orderCode.size() <= 32 &&
+        data.status in ['pending_restaurant', 'preparing', 'ready', 'assigned', 'picked_up', 'stranded', 'handoff_pending', 'delivered', 'cancelled'] &&
+        data.orderType in ['restaurant', 'errand'] &&
+        data.customerName is string && data.customerName.size() <= 120 &&
+        data.paymentMethod in ['efectivo', 'nequi', 'transferencia', 'contraentrega'] &&
+        data.pickupCode is string && data.pickupCode.matches('^[0-9]{4}$') &&
+        data.deliveryCode is string && data.deliveryCode.matches('^[0-9]{4}$') &&
+        data.totalAmount is number && data.totalAmount >= 0 &&
+        data.deliveryFee is number && data.deliveryFee >= 0 &&
+        data.ownerUid is string && data.ownerUid.size() <= 128;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['id', 'orderId', 'senderRole', 'senderName', 'senderUid', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'orderId', 'senderRole', 'senderName', 'senderUid', 'text', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.orderId) &&
+        data.senderRole in ['cliente', 'domiciliario', 'restaurante', 'gerente'] &&
+        data.senderName is string && data.senderName.size() <= 100 &&
+        data.senderUid is string && data.senderUid == request.auth.uid &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 600 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['id', 'companyId', 'actorUid', 'actorRole', 'action', 'detail', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'companyId', 'actorUid', 'actorRole', 'action', 'detail', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.companyId) &&
+        data.actorUid == request.auth.uid &&
+        data.actorRole is string && data.actorRole.size() <= 40 &&
+        data.action is string && data.action.size() <= 120 &&
+        data.detail is string && data.detail.size() <= 500 &&
+        data.createdAt == request.time;
+    }
+
+    // Admins registry
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || (isVerified() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    // City sectors (read publicly for pricing engine; written only by platform admin)
+    match /cities/{cityId}/sectors/{sectorId} {
+      allow get: if isValidId(cityId) && isValidId(sectorId);
+      allow list: if true;
+      allow create, update: if isValidId(cityId) && isValidId(sectorId) && isAdmin() && isValidSector(incoming());
+      allow delete: if isValidId(cityId) && isValidId(sectorId) && isAdmin();
+    }
+
+    // Companies (public metadata readable for unique slug ordering; mutations strictly restricted to manager/admin)
+    match /companies/{companyId} {
+      allow get: if isValidId(companyId);
+      allow list: if resource.data.status == 'active' || isAdmin() || (isVerified() && resource.data.managerUid == request.auth.uid);
+      allow create: if isValidId(companyId) && isVerified() && isValidCompany(incoming()) && (isAdmin() || incoming().managerUid == request.auth.uid);
+      allow update: if isValidId(companyId) && isVerified() && isValidCompany(incoming()) && (
+        isAdmin() ||
+        (existing().managerUid == request.auth.uid &&
+          incoming().managerUid == existing().managerUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'primaryColor', 'secondaryColor', 'baseLat', 'baseLng', 'baseAddress', 'updatedAt']))
+      );
+      allow delete: if isValidId(companyId) && isAdmin();
+
+      // Orders scoped per company
+      match /orders/{orderId} {
+        allow get: if isValidId(companyId) && isValidId(orderId) && isVerified() && (
+          existing().ownerUid == request.auth.uid || isCompanyManager(companyId)
+        );
+        allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isCompanyManager(companyId));
+        allow create: if isValidId(companyId) && isValidId(orderId) && isVerified() &&
+          isValidOrder(incoming()) &&
+          incoming().companyId == companyId &&
+          incoming().ownerUid == request.auth.uid &&
+          exists(/databases/$(database)/documents/companies/$(companyId)) &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(companyId) && isValidId(orderId) && isVerified() &&
+          isValidOrder(incoming()) &&
+          incoming().companyId == existing().companyId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (existing().status != 'delivered' && existing().status != 'cancelled' && (
+              (isCompanyManager(companyId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+              (existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tipAmount', 'updatedAt']))
+            ))
+          );
+        allow delete: if isValidId(companyId) && isValidId(orderId) && isAdmin();
+
+        // Minichat messages inside an order
+        match /messages/{messageId} {
+          allow get: if isValidId(companyId) && isValidId(orderId) && isValidId(messageId) && isVerified() && (
+            get(/databases/$(database)/documents/companies/$(companyId)/orders/$(orderId)).data.ownerUid == request.auth.uid ||
+            isCompanyManager(companyId)
+          );
+          allow list: if isVerified() && (
+            get(/databases/$(database)/documents/companies/$(companyId)/orders/$(orderId)).data.ownerUid == request.auth.uid ||
+            isCompanyManager(companyId)
+          );
+          allow create: if isValidId(companyId) && isValidId(orderId) && isValidId(messageId) && isVerified() &&
+            isValidMessage(incoming()) &&
+            incoming().orderId == orderId &&
+            exists(/databases/$(database)/documents/companies/$(companyId)/orders/$(orderId));
+          allow update, delete: if false;
+        }
+      }
+
+      // Immutable audit logs
+      match /auditLogs/{logId} {
+        allow get: if isValidId(companyId) && isValidId(logId) && isCompanyManager(companyId);
+        allow list: if isCompanyManager(companyId);
+        allow create: if isValidId(companyId) && isValidId(logId) && isVerified() &&
+          isValidAuditLog(incoming()) &&
+          incoming().companyId == companyId &&
+          exists(/databases/$(database)/documents/companies/$(companyId));
+        allow update, delete: if false;
+      }
+    }
+  }
+}

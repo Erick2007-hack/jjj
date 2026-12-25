@@ -1,0 +1,6 @@
+{
+  "name": "DomiYa",
+  "description": "Plataforma multi-empresa de domicilios en Colombia con precios reales por ruta, mapas en vivo, PWA instalable, alertas sonoras y paneles para cliente, restaurante, domiciliario, gerente y admin general.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
