@@ -11,12 +11,16 @@ import {
   Ban,
   CheckCircle2,
   ClipboardList,
+  Copy,
+  Download,
+  KeyRound,
   Phone,
   Plus,
   Save,
   ShieldCheck,
   SlidersHorizontal,
   Scale,
+  X,
 } from 'lucide-react';
 import type {
   AuditLog,
@@ -48,6 +52,14 @@ interface GerenteViewProps {
   onCreateCourier: (body: Record<string, unknown>) => Promise<void>;
   onCourierPatch: (courierId: string, body: Record<string, unknown>) => Promise<void>;
   onBlockEntity: (body: Record<string, unknown>) => Promise<void>;
+  onSetStaffPassword: (body: {
+    email: string;
+    password: string;
+    name: string;
+    role: 'domiciliario' | 'restaurante';
+    companyId: string;
+    entityId?: string;
+  }) => Promise<void>;
 }
 
 export const GerenteView: React.FC<GerenteViewProps> = ({
@@ -64,6 +76,7 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
   onCreateCourier,
   onCourierPatch,
   onBlockEntity,
+  onSetStaffPassword,
 }) => {
   const [tab, setTab] = useState<'resumen' | 'tarifas' | 'flota' | 'corte' | 'registro'>('resumen');
   const [pricing, setPricing] = useState<PricingConfig>(company.pricing);
@@ -90,6 +103,11 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
   const [newCourierPassword, setNewCourierPassword] = useState('');
   const [blockName, setBlockName] = useState('');
   const [blockReason, setBlockReason] = useState('');
+  const [pwdCourier, setPwdCourier] = useState<Courier | null>(null);
+  const [pwdEmail, setPwdEmail] = useState('');
+  const [pwdValue, setPwdValue] = useState('');
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
   const membershipInfo = useMemo(() => {
     const m = company.membership;
@@ -204,6 +222,46 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
   const toggle = (key: keyof PricingConfig) =>
     setPricing((prev) => ({ ...prev, [key]: !prev[key] }));
 
+  const exportDailyCutCsv = () => {
+    const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+    const header = ['Domiciliario', 'Vehiculo', 'Placa', 'Estado', 'Pedidos hoy', 'Ganado COP', 'Efectivo a entregar COP'];
+    const rows = couriers.map((c) =>
+      [c.name, c.vehicle, c.plate, c.status, c.completedToday, c.earnedToday, c.cashToDeliver].map(esc).join(',')
+    );
+    const csv = '\uFEFF' + [header.map(esc).join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `corte-${company.slug}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const copyDailyCutSummary = async () => {
+    const lines = [
+      `CORTE DIARIO — ${company.name} (${new Date().toLocaleDateString('es-CO')})`,
+      `Pedidos entregados: ${deliveredOrders.length}`,
+      `Ventas totales: ${formatCOPShort(kpis.sales)}`,
+      `Ganancia empresa: ${formatCOPShort(kpis.companyEarned)}`,
+      `Efectivo a entregar: ${formatCOPShort(kpis.cashToDeliver)}`,
+      `Nequi: ${formatCOPShort(kpis.nequi)} | Transferencias: ${formatCOPShort(kpis.transfer)}`,
+      '',
+      'POR DOMICILIARIO:',
+      ...couriers.map(
+        (c) =>
+          `• ${c.name}: ${c.completedToday} ped. | Ganado ${formatCOPShort(c.earnedToday)} | Entrega ${formatCOPShort(c.cashToDeliver)}`
+      ),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setFeedbackMsg('Resumen del corte copiado (listo para pegar en WhatsApp).');
+      setTimeout(() => setFeedbackMsg(null), 3500);
+    } catch {
+      setFeedbackMsg('No se pudo copiar automáticamente al portapapeles.');
+    }
+  };
+
   return (
     <div className="space-y-6 pb-24">
       {/* Weekly Company Membership Banner */}
@@ -241,6 +299,12 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
       </div>
 
       <QRShareCard company={company} />
+
+      {feedbackMsg && (
+        <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+          {feedbackMsg}
+        </div>
+      )}
 
       {/* Sub-navigation */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
@@ -747,12 +811,27 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
                       )}
                     </td>
                     <td className="p-4 text-right">
-                      <button
-                        onClick={() => onCourierPatch(c.id, { isBlocked: !c.isBlocked })}
-                        className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold"
-                      >
-                        {c.isBlocked ? 'Reactivar' : 'Bloquear'}
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPwdCourier(c);
+                            setPwdEmail(c.loginEmail || '');
+                            setPwdValue('');
+                            setPwdError(null);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold hover:border-[#FF4D2D]"
+                        >
+                          <KeyRound className="h-3 w-3 text-[#FF4D2D]" />
+                          <span>Clave</span>
+                        </button>
+                        <button
+                          onClick={() => onCourierPatch(c.id, { isBlocked: !c.isBlocked })}
+                          className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold"
+                        >
+                          {c.isBlocked ? 'Reactivar' : 'Bloquear'}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -823,8 +902,26 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
           </div>
 
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-            <div className="p-4 font-bold text-sm border-b border-slate-100 dark:border-slate-800">
-              Corte por domiciliario
+            <div className="p-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800">
+              <div className="font-bold text-sm">Corte por domiciliario</div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={copyDailyCutSummary}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 text-white px-3 py-1.5 text-xs font-bold hover:bg-emerald-700 transition"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copiar resumen</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={exportDailyCutCsv}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#FF4D2D]" />
+                  <span>Exportar CSV</span>
+                </button>
+              </div>
             </div>
             <table className="w-full text-left text-sm">
               <thead className="text-xs text-slate-500 border-b border-slate-100 dark:border-slate-800">
@@ -871,6 +968,85 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {pwdCourier && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <KeyRound className="h-4 w-4 text-[#FF4D2D]" />
+                <span>Acceso domi · {pwdCourier.name}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPwdCourier(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {pwdError && (
+              <div className="rounded-xl bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300">
+                {pwdError}
+              </div>
+            )}
+            <div className="space-y-2 text-xs">
+              <input
+                type="email"
+                value={pwdEmail}
+                onChange={(e) => setPwdEmail(e.target.value)}
+                placeholder="Correo login del domiciliario"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 outline-none"
+              />
+              <input
+                type="password"
+                value={pwdValue}
+                onChange={(e) => setPwdValue(e.target.value)}
+                placeholder="Nueva clave (mín. 6 caracteres)"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPwdCourier(null)}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setPwdError(null);
+                  if (!pwdEmail.includes('@') || pwdValue.length < 6) {
+                    setPwdError('Ingresa un correo válido y una clave de mínimo 6 caracteres.');
+                    return;
+                  }
+                  try {
+                    await onSetStaffPassword({
+                      email: pwdEmail.trim().toLowerCase(),
+                      password: pwdValue,
+                      name: pwdCourier.name,
+                      role: 'domiciliario',
+                      companyId: company.id,
+                      entityId: pwdCourier.id,
+                    });
+                    setFeedbackMsg(`Clave actualizada para ${pwdCourier.name} (${pwdEmail.trim().toLowerCase()}).`);
+                    setPwdCourier(null);
+                    setPwdValue('');
+                    setTimeout(() => setFeedbackMsg(null), 3500);
+                  } catch (err) {
+                    setPwdError(err instanceof Error ? err.message : 'No se pudo guardar la clave.');
+                  }
+                }}
+                className="rounded-xl bg-[#FF4D2D] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#e54022]"
+              >
+                Guardar clave
+              </button>
+            </div>
           </div>
         </div>
       )}

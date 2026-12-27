@@ -45,30 +45,72 @@ function makeCirclePolygon(lng: number, lat: number, radiusKm: number, points = 
 }
 
 function buildRasterStyle(darkMode: boolean, useOsmFallback: boolean): maplibregl.StyleSpecification {
-  const tiles = useOsmFallback
-    ? ['https://tile.openstreetmap.org/{z}/{x}/{y}.png']
-    : darkMode
-    ? [
-        'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-        'https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-        'https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-        'https://d.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
-      ]
-    : [
-        'https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png',
-        'https://b.basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png',
-        'https://c.basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png',
-        'https://d.basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png',
-      ];
+  if (useOsmFallback) {
+    return {
+      version: 8,
+      sources: {
+        basemap: {
+          type: 'raster',
+          tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+          tileSize: 256,
+          attribution: '© OpenStreetMap',
+        },
+      },
+      layers: [
+        {
+          id: 'basemap-layer',
+          type: 'raster',
+          source: 'basemap',
+          minzoom: 0,
+          maxzoom: 19,
+        },
+      ],
+    };
+  }
+
+  if (darkMode) {
+    return {
+      version: 8,
+      sources: {
+        basemap: {
+          type: 'raster',
+          tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}'],
+          tileSize: 256,
+          attribution: '© Esri · © OpenStreetMap',
+        },
+        labels: {
+          type: 'raster',
+          tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}'],
+          tileSize: 256,
+        },
+      },
+      layers: [
+        {
+          id: 'basemap-layer',
+          type: 'raster',
+          source: 'basemap',
+          minzoom: 0,
+          maxzoom: 16,
+        },
+        {
+          id: 'labels-layer',
+          type: 'raster',
+          source: 'labels',
+          minzoom: 0,
+          maxzoom: 16,
+        },
+      ],
+    };
+  }
 
   return {
     version: 8,
     sources: {
       basemap: {
         type: 'raster',
-        tiles,
+        tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'],
         tileSize: 256,
-        attribution: '© OpenStreetMap · © CARTO',
+        attribution: '© Esri · © OpenStreetMap',
       },
     },
     layers: [
@@ -178,11 +220,12 @@ const SlippyFallbackMap: React.FC<LiveMapProps> = ({
     for (let ty = startTY; ty <= endTY; ty++) {
       if (ty < 0 || ty >= maxTile) continue;
       const wtx = ((tx % maxTile) + maxTile) % maxTile;
-      const sub = ['a', 'b', 'c', 'd'][Math.abs(tx + ty) % 4];
-      const theme = darkMode ? 'dark_all' : 'light_all';
+      const url = darkMode
+        ? `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${z}/${ty}/${wtx}`
+        : `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${ty}/${wtx}`;
       tiles.push({
         key: `${z}-${wtx}-${ty}`,
-        url: `https://${sub}.basemaps.cartocdn.com/${theme}/${z}/${wtx}/${ty}@2x.png`,
+        url,
         left: tx * 256 - topLeftX,
         top: ty * 256 - topLeftY,
       });

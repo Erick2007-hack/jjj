@@ -22,6 +22,7 @@ import {
   Banknote,
   Building2,
   Tag,
+  LocateFixed,
 } from 'lucide-react';
 import type {
   CitySector,
@@ -203,6 +204,36 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
   const [chatOrder, setChatOrder] = useState<DeliveryOrder | null>(null);
   const [cancelOrderId, setCancelOrderId] = useState<string | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [gpsStatus, setGpsStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [gpsError, setGpsError] = useState<string | null>(null);
+
+  const handleUseMyGps = () => {
+    setGpsError(null);
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatus('error');
+      setGpsError('Tu navegador no permite obtener ubicación GPS.');
+      return;
+    }
+    setGpsStatus('loading');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const pt: GeoPoint = {
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          label: 'Mi ubicación GPS',
+        };
+        setDropoffLocation(pt);
+        setCustomerAddress(`Mi GPS (${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)})`);
+        setPickMode('dropoff');
+        setGpsStatus('idle');
+      },
+      () => {
+        setGpsStatus('error');
+        setGpsError('No pudimos leer tu GPS. Revisa los permisos de ubicación.');
+      },
+      { enableHighAccuracy: true, timeout: 9000, maximumAge: 15000 }
+    );
+  };
 
   const categories = useMemo(() => ['Todos', ...Array.from(new Set(restaurants.map((r) => r.category)))], [restaurants]);
 
@@ -766,27 +797,43 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
               <div className="font-bold text-slate-800 dark:text-slate-200">
                 Mapa en vivo · {company.city}
               </div>
-              <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setPickMode('pickup')}
-                  className={`px-2.5 py-1 rounded-md font-semibold ${
-                    pickMode === 'pickup' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'
-                  }`}
+                  onClick={handleUseMyGps}
+                  disabled={gpsStatus === 'loading'}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#FF4D2D] transition"
                 >
-                  Recogida
+                  <LocateFixed className="h-3.5 w-3.5 text-[#FF4D2D]" />
+                  <span>{gpsStatus === 'loading' ? 'Ubicando...' : 'Mi GPS'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setPickMode('dropoff')}
-                  className={`px-2.5 py-1 rounded-md font-semibold ${
-                    pickMode === 'dropoff' ? 'bg-[#FF4D2D] text-white' : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  Entrega
-                </button>
+                <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPickMode('pickup')}
+                    className={`px-2.5 py-1 rounded-md font-semibold ${
+                      pickMode === 'pickup' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Recogida
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPickMode('dropoff')}
+                    className={`px-2.5 py-1 rounded-md font-semibold ${
+                      pickMode === 'dropoff' ? 'bg-[#FF4D2D] text-white' : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Entrega
+                  </button>
+                </div>
               </div>
             </div>
+            {gpsError && (
+              <div className="rounded-lg bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                {gpsError}
+              </div>
+            )}
 
             <LiveMap
               center={company.baseLocation}
@@ -1045,25 +1092,41 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
               <div className="text-sm font-bold text-slate-900 dark:text-white">
                 Confirma recogida y entrega en el mapa
               </div>
-              <div className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800 p-1 text-xs">
+              <div className="flex items-center gap-2">
                 <button
-                  onClick={() => setPickMode('pickup')}
-                  className={`px-3 py-1.5 rounded-lg font-semibold ${
-                    pickMode === 'pickup' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'
-                  }`}
+                  type="button"
+                  onClick={handleUseMyGps}
+                  disabled={gpsStatus === 'loading'}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#FF4D2D] transition"
                 >
-                  Fijar recogida
+                  <LocateFixed className="h-3.5 w-3.5 text-[#FF4D2D]" />
+                  <span>{gpsStatus === 'loading' ? 'Ubicando...' : 'Mi GPS'}</span>
                 </button>
-                <button
-                  onClick={() => setPickMode('dropoff')}
-                  className={`px-3 py-1.5 rounded-lg font-semibold ${
-                    pickMode === 'dropoff' ? 'bg-[#FF4D2D] text-white' : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  Fijar entrega
-                </button>
+                <div className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800 p-1 text-xs">
+                  <button
+                    onClick={() => setPickMode('pickup')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold ${
+                      pickMode === 'pickup' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Fijar recogida
+                  </button>
+                  <button
+                    onClick={() => setPickMode('dropoff')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold ${
+                      pickMode === 'dropoff' ? 'bg-[#FF4D2D] text-white' : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Fijar entrega
+                  </button>
+                </div>
               </div>
             </div>
+            {gpsError && (
+              <div className="rounded-lg bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                {gpsError}
+              </div>
+            )}
 
             <LiveMap
               center={company.baseLocation}

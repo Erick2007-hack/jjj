@@ -21,12 +21,17 @@ import type {
 } from './lib/types';
 import { INITIAL_STATE } from './lib/seedData';
 import {
-  requestPushPermission,
-  showLocalNotification,
   signOutUser,
   testFirestoreConnection,
 } from './lib/firebase';
-import { playMessageChime, stopOrderAlarm, triggerOrderAlarm } from './lib/alerts';
+import {
+  playMessageChime,
+  showBackgroundOrderNotification,
+  stopOrderAlarm,
+  triggerOrderAlarm,
+  unlockAudioForBackground,
+} from './lib/alerts';
+import { AlertsControlModal } from './components/AlertsControlModal';
 import { ClienteView } from './components/ClienteView';
 import { RestauranteView } from './components/RestauranteView';
 import { DomiciliarioView } from './components/DomiciliarioView';
@@ -87,10 +92,24 @@ export default function App() {
     return saved ? saved === 'dark' : false;
   });
   const [toast, setToast] = useState<AlertToast | null>(null);
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const wsRef = useRef<WebSocket | null>(null);
   const authTokenRef = useRef<string | null>(null);
   authTokenRef.current = authToken;
+
+  // Listen to Service Worker "Silenciar" notification action button
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'SILENCE_ALARM') {
+        stopOrderAlarm();
+        setToast(null);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, []);
 
   // Sync Tailwind v4 class-based dark mode on <html>
   useEffect(() => {
@@ -191,9 +210,10 @@ export default function App() {
             }
           } else if (msg.type === 'alarm:new_order') {
             triggerOrderAlarm({ repeat: true, urgent: false });
-            showLocalNotification(
+            showBackgroundOrderNotification(
               `Nuevo pedido ${msg.payload.orderCode}`,
-              `${msg.payload.customerName} acaba de pedir.`
+              `${msg.payload.customerName} acaba de pedir.`,
+              { urgent: false, url: window.location.pathname }
             );
             setToast({
               id: `${Date.now()}`,
@@ -202,9 +222,10 @@ export default function App() {
             });
           } else if (msg.type === 'alarm:courier_offer') {
             triggerOrderAlarm({ repeat: false, urgent: true });
-            showLocalNotification(
+            showBackgroundOrderNotification(
               `Oferta 30s · ${msg.payload.orderCode}`,
-              `Asignado al domi más cercano: ${msg.payload.courierName}`
+              `Asignado al domi más cercano: ${msg.payload.courierName}`,
+              { urgent: true, url: window.location.pathname }
             );
             setToast({
               id: `${Date.now()}`,
@@ -214,7 +235,10 @@ export default function App() {
             });
           } else if (msg.type === 'alarm:emergency') {
             triggerOrderAlarm({ repeat: true, urgent: true });
-            showLocalNotification(msg.payload.title, msg.payload.detail);
+            showBackgroundOrderNotification(msg.payload.title, msg.payload.detail, {
+              urgent: true,
+              url: window.location.pathname,
+            });
             setToast({
               id: `${Date.now()}`,
               title: msg.payload.title,
@@ -482,11 +506,14 @@ export default function App() {
 
           <div className="flex items-center gap-2">
             <button
-              onClick={() => requestPushPermission()}
+              onClick={() => {
+                unlockAudioForBackground();
+                setAlertsOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition whitespace-nowrap shrink-0"
             >
               <Bell className="h-3.5 w-3.5 text-[#FF4D2D]" />
-              <span>Activar alertas</span>
+              <span>Alertas y tonos</span>
             </button>
             <PWAInstallButton />
           </div>
@@ -563,6 +590,9 @@ export default function App() {
             onExpireMembership={async (companyId) => {
               await apiCall(`/api/companies/${companyId}/membership/expire`, 'POST', {});
             }}
+            onSetStaffPassword={async (body) => {
+              await apiCall('/api/auth/staff', 'POST', body);
+            }}
             onSelectCompany={handleSelectCompany}
           />
         ) : sessionUser.role === 'gerente' ? (
@@ -589,6 +619,9 @@ export default function App() {
             }}
             onBlockEntity={async (body) => {
               await apiCall('/api/blocked', 'POST', body);
+            }}
+            onSetStaffPassword={async (body) => {
+              await apiCall('/api/auth/staff', 'POST', body);
             }}
           />
         ) : sessionUser.role === 'restaurante' ? (
@@ -648,6 +681,8 @@ export default function App() {
           </button>
         </div>
       )}
+
+      {alertsOpen && <AlertsControlModal onClose={() => setAlertsOpen(false)} />}
 
       <OfflineIndicator />
     </div>

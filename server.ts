@@ -27,6 +27,59 @@ const DATA_FILE = path.resolve(process.cwd(), '.data-store.json');
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const OWNER_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'ericksantiagoenriquezgamboa9@gmail.com').toLowerCase();
 const WEEK_MS = 7 * 86400000;
+const FIREBASE_CONFIG_PATH = path.resolve(process.cwd(), 'firebase-applet-config.json');
+const FIREBASE_PROJECT_ID = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf-8')).projectId as string;
+  } catch {
+    return process.env.FIREBASE_PROJECT_ID || '';
+  }
+})();
+
+let googleCertCache: { certs: Record<string, string>; expiresAt: number } | null = null;
+async function getGooglePublicCerts(): Promise<Record<string, string>> {
+  if (googleCertCache && googleCertCache.expiresAt > Date.now()) {
+    return googleCertCache.certs;
+  }
+  const res = await fetch('https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+  if (!res.ok) throw new Error('No se pudo verificar con Google.');
+  const certs = (await res.json()) as Record<string, string>;
+  googleCertCache = { certs, expiresAt: Date.now() + 3600 * 1000 };
+  return certs;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<{ email: string; name: string } | null> {
+  if (!FIREBASE_PROJECT_ID || typeof idToken !== 'string') return null;
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf-8')) as { alg?: string; kid?: string };
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8')) as {
+      aud?: string;
+      iss?: string;
+      exp?: number;
+      email?: string;
+      email_verified?: boolean;
+      name?: string;
+    };
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    const certs = await getGooglePublicCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const sigOk = verifier.verify(cert, Buffer.from(parts[2], 'base64url'));
+    if (!sigOk) return null;
+    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+    if (!payload.exp || payload.exp * 1000 <= Date.now()) return null;
+    if (!payload.email || payload.email_verified === false) return null;
+    return { email: payload.email.toLowerCase(), name: (payload.name || '').slice(0, 80) };
+  } catch {
+    return null;
+  }
+}
 
 interface StaffAccountInternal extends StaffAccountPublic {
   passwordHash: string;
@@ -468,21 +521,38 @@ app.post('/api/auth/login', rateLimit('auth', 15, 5 * 60000), (req, res) => {
   }
 
   const acc = state.staffInternal.find((s) => s.email.toLowerCase() === email && s.active);
-  if (!acc || !verifyPassword(password, acc.passwordHash)) {
+  if (!acc) {
+    const knownUnconfigured =
+      email === OWNER_ADMIN_EMAIL ||
+      state.companies.some((c) => c.managerEmail.toLowerCase() === email) ||
+      state.restaurants.some((r) => r.loginEmail?.toLowerCase() === email) ||
+      state.couriers.some((c) => c.loginEmail?.toLowerCase() === email);
+    if (knownUnconfigured) {
+      return res.status(401).json({
+        error: 'Esta cuenta aún no tiene contraseña asignada. Activa tu clave o pide al Admin/Gerente asignarla.',
+      });
+    }
     return res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
+  }
+  if (!verifyPassword(password, acc.passwordHash)) {
+    return res.status(401).json({ error: 'Contraseña incorrecta.' });
   }
   const user = resolveUserFromAccount(acc);
   const token = signSessionToken(user);
   res.json({ user, token });
 });
 
-// Unified Google Sign-In session mapping (detects exact role automatically from verified email)
-app.post('/api/auth/google-session', rateLimit('auth', 15, 5 * 60000), (req, res) => {
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  const name = String(req.body?.name || '').trim().slice(0, 80);
-  if (!email || !email.includes('@')) {
-    return res.status(400).json({ error: 'Correo de Google inválido.' });
+// Unified Google Sign-In session mapping (cryptographically verifies Firebase ID token server-side)
+app.post('/api/auth/google-session', rateLimit('auth', 15, 5 * 60000), async (req, res) => {
+  const idToken = String(req.body?.idToken || '');
+  if (!idToken) {
+    return res.status(400).json({ error: 'Token de Google requerido.' });
   }
+  const verified = await verifyFirebaseIdToken(idToken);
+  if (!verified) {
+    return res.status(401).json({ error: 'No se pudo validar tu sesión de Google. Intenta con correo y contraseña.' });
+  }
+  const { email, name } = verified;
 
   // 1. Platform owner email → automatic Admin General
   if (email === OWNER_ADMIN_EMAIL) {
