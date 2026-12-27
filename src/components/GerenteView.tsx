@@ -301,6 +301,7 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
               <LiveMap
                 center={company.baseLocation}
                 zoom={12.5}
+                city={company.city}
                 darkMode={darkMode}
                 primaryColor={company.primaryColor}
                 baseLocation={company.baseLocation}

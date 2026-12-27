@@ -137,7 +137,7 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
   onOrderAction,
   onSendMessage,
 }) => {
-  const [subTab, setSubTab] = useState<'restaurantes' | 'mandado' | 'pedidos'>('restaurantes');
+  const [subTab, setSubTab] = useState<'restaurantes' | 'mapa' | 'mandado' | 'pedidos'>('restaurantes');
   const [category, setCategory] = useState<string>('Todos');
   const [search, setSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
@@ -193,6 +193,13 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
   });
 
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  const [myOrderCodes, setMyOrderCodes] = useState<Record<string, string>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('domiya_order_codes') || '{}');
+    } catch {
+      return {};
+    }
+  });
   const [chatOrder, setChatOrder] = useState<DeliveryOrder | null>(null);
   const [cancelOrderId, setCancelOrderId] = useState<string | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -463,6 +470,11 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
         pickupLocation: effectivePickup,
         dropoffLocation,
       });
+      if (created.deliveryCode) {
+        const nextCodes = { ...myOrderCodes, [created.id]: created.deliveryCode };
+        setMyOrderCodes(nextCodes);
+        localStorage.setItem('domiya_order_codes', JSON.stringify(nextCodes));
+      }
       setCart([]);
       setErrandDescription('');
       setCartOpen(false);
@@ -629,142 +641,245 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
     </div>
   );
 
+  const citySectors = useMemo(
+    () => sectors.filter((s) => s.city.toLowerCase() === company.city.toLowerCase()),
+    [sectors, company.city]
+  );
+
   return (
-    <div className="space-y-6 pb-24">
-      {/* Hero Banner */}
-      <section className="relative overflow-hidden rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm">
-        <div className="relative h-52 sm:h-60 w-full">
-          <img
-            src="/src/assets/images/hero_delivery_colombia_1798213317501.jpg"
-            alt={`Domicilios ${company.name}`}
-            referrerPolicy="no-referrer"
-            className="h-full w-full object-cover"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/15" />
-          <div className="absolute inset-0 flex flex-col justify-end p-5 sm:p-8">
-            <div className="text-xs font-medium text-white/80">
-              {company.city}, {company.country} · Sin registro ni descargas
-            </div>
-            <h1 className="mt-1 text-2xl sm:text-4xl font-extrabold tracking-tight text-white [text-wrap:balance]">
-              {company.name} — pide en menos de 1 minuto
-            </h1>
-            <p className="mt-1 max-w-xl text-sm text-white/85">
-              {company.tagline}. Precio real transparente antes de confirmar.
-            </p>
+    <div className="space-y-4 pb-24">
+      {/* Compact Command Header (no verbose hero) */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          {/* Live Search */}
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar platos, locales o mandados..."
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 py-2 text-sm outline-none focus:ring-2 focus:ring-[#FF4D2D]/30"
+            />
+            {searchFocused && searchSuggestions.length > 0 && (
+              <div className="absolute left-0 right-0 top-full mt-1 z-30 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
+                {searchSuggestions.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onMouseDown={s.action}
+                    className="w-full text-left px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+                  >
+                    <div className="text-xs font-semibold text-slate-900 dark:text-white">{s.label}</div>
+                    <div className="text-[11px] text-slate-500 truncate">{s.sub}</div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-        </div>
-      </section>
 
-      {/* Primary Segmented Control */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-2xl bg-slate-200/70 dark:bg-slate-800/80 p-1">
+          {/* Live automatic destination + delivery fee readout */}
           <button
-            onClick={() => setSubTab('restaurantes')}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition whitespace-nowrap ${
-              subTab === 'restaurantes'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
+            type="button"
+            onClick={() => setSubTab('mapa')}
+            className="inline-flex items-center justify-between sm:justify-start gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs hover:border-[#FF4D2D] transition shrink-0"
           >
-            Restaurantes
-          </button>
-          <button
-            onClick={() => setSubTab('mandado')}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition whitespace-nowrap ${
-              subTab === 'mandado'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            Mandado
-          </button>
-          <button
-            onClick={() => setSubTab('pedidos')}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition whitespace-nowrap ${
-              subTab === 'pedidos'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            Seguimiento ({myOrders.length})
+            <MapPin className="h-3.5 w-3.5 text-[#FF4D2D] shrink-0" />
+            <span className="font-semibold text-slate-800 dark:text-slate-100 max-w-[140px] truncate">
+              {dropoffLocation.label || 'Destino'}
+            </span>
+            <span className="text-slate-400">·</span>
+            <span className="font-mono-num font-bold text-[#FF4D2D]">
+              {quoteLoading ? '...' : quote ? formatCOPShort(customerDeliveryCharge) : 'Mapa'}
+            </span>
           </button>
         </div>
 
-        {lastCompletedOrder && (
-          <button
-            onClick={() => {
-              setCart(lastCompletedOrder.items);
-              const r = restaurants.find((x) => x.id === lastCompletedOrder.restaurantId);
-              if (r) setSelectedRest(r);
-              setCustomerAddress(lastCompletedOrder.customerAddress);
-              setDropoffLocation(lastCompletedOrder.dropoffLocation);
-              setCartOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition whitespace-nowrap"
-          >
-            <RotateCcw className="h-3.5 w-3.5 text-[#FF4D2D]" />
-            <span>Repetir último pedido</span>
-          </button>
-        )}
-      </div>
-
-      {/* Live Search with Autocomplete Suggestions */}
-      <div className="relative max-w-2xl">
-        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-        <input
-          type="text"
-          value={search}
-          onFocus={() => setSearchFocused(true)}
-          onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Buscar platos, restaurantes, farmacia, mercado, documentos..."
-          className="w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-10 pr-4 py-3 text-sm outline-none focus:ring-2 focus:ring-[#FF4D2D]/30 shadow-xs"
-        />
-        {searchFocused && searchSuggestions.length > 0 && (
-          <div className="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
-            {searchSuggestions.map((s) => (
+        {/* Navigation Tabs + Compact Quick Favors */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-xs">
+            {(
+              [
+                ['restaurantes', 'Pedir'],
+                ['mapa', `Mapa (${citySectors.length})`],
+                ['mandado', 'Mandado'],
+                ['pedidos', `Pedidos (${myOrders.length})`],
+              ] as const
+            ).map(([id, label]) => (
               <button
-                key={s.id}
-                type="button"
-                onMouseDown={s.action}
-                className="w-full text-left px-4 py-2.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+                key={id}
+                onClick={() => setSubTab(id)}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition whitespace-nowrap ${
+                  subTab === id
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
               >
-                <div className="text-sm font-semibold text-slate-900 dark:text-white">{s.label}</div>
-                <div className="text-xs text-slate-500">{s.sub}</div>
+                {label}
               </button>
             ))}
           </div>
-        )}
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {FREQUENT_FAVORS.map((f) => {
+              const Icon = f.icon;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => applyFavorSuggestion(f)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#FF4D2D] hover:text-[#FF4D2D] transition whitespace-nowrap shrink-0"
+                >
+                  <Icon className="h-3 w-3 text-[#FF4D2D]" />
+                  <span>{f.label}</span>
+                </button>
+              );
+            })}
+            {lastCompletedOrder && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCart(lastCompletedOrder.items);
+                  const r = restaurants.find((x) => x.id === lastCompletedOrder.restaurantId);
+                  if (r) setSelectedRest(r);
+                  setCustomerAddress(lastCompletedOrder.customerAddress);
+                  setDropoffLocation(lastCompletedOrder.dropoffLocation);
+                  setCartOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-2.5 py-1.5 text-[11px] font-semibold hover:opacity-90 transition whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Repetir</span>
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
-      {/* Frequent Favors & Quick Suggestions */}
-      <section className="space-y-3">
-        <div className="flex items-center gap-1.5 text-sm font-bold text-slate-900 dark:text-white">
-          <Sparkles className="h-4 w-4 text-[#FF4D2D]" />
-          <span>Favores frecuentes (un toque y listo)</span>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {FREQUENT_FAVORS.map((f) => {
-            const Icon = f.icon;
-            return (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => applyFavorSuggestion(f)}
-                className="flex items-center gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 text-left hover:border-[#FF4D2D] hover:shadow-md transition"
-              >
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FF4D2D]/10 text-[#FF4D2D]">
-                  <Icon className="h-5 w-5" />
+      {/* MAPA Y SECTORES (interactive real map + automatic pricing) */}
+      {subTab === 'mapa' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-8 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-bold text-slate-800 dark:text-slate-200">
+                Mapa en vivo · {company.city}
+              </div>
+              <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPickMode('pickup')}
+                  className={`px-2.5 py-1 rounded-md font-semibold ${
+                    pickMode === 'pickup' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Recogida
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickMode('dropoff')}
+                  className={`px-2.5 py-1 rounded-md font-semibold ${
+                    pickMode === 'dropoff' ? 'bg-[#FF4D2D] text-white' : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Entrega
+                </button>
+              </div>
+            </div>
+
+            <LiveMap
+              center={company.baseLocation}
+              zoom={12.8}
+              city={company.city}
+              darkMode={darkMode}
+              primaryColor={company.primaryColor}
+              baseLocation={company.baseLocation}
+              pickupLocation={effectivePickup}
+              dropoffLocation={dropoffLocation}
+              routePickupToDrop={quote?.routePickupToDrop}
+              routeReturnToBase={quote?.routeReturnToBase}
+              sectors={citySectors}
+              pickMode={pickMode}
+              onMapPick={(pt) => {
+                if (pickMode === 'pickup') setPickupLocation(pt);
+                else {
+                  setDropoffLocation(pt);
+                  setCustomerAddress(`Punto en mapa (${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)})`);
+                }
+              }}
+              onSectorClick={(s) => {
+                setDropoffLocation({ lat: s.centerLat, lng: s.centerLng, label: s.name });
+                setCustomerAddress(`Sector ${s.name}, ${s.city}`);
+              }}
+              className="h-[380px] w-full"
+            />
+          </div>
+
+          <div className="lg:col-span-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-900 dark:text-white">Tarifa automática</span>
+              <span className="font-mono-num text-lg font-extrabold text-[#FF4D2D]">
+                {quoteLoading ? '...' : quote ? formatCOPShort(customerDeliveryCharge) : '$0'}
+              </span>
+            </div>
+            {quote && (
+              <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-50 dark:bg-slate-950 rounded-xl p-2.5 border border-slate-100 dark:border-slate-800">
+                <div>
+                  <div className="text-slate-500">Ida</div>
+                  <div className="font-mono-num font-bold">{quote.pickupToDropKm} km</div>
                 </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-bold text-slate-900 dark:text-white">{f.label}</div>
-                  <div className="text-[11px] text-slate-500 truncate">Autocompletar</div>
+                <div>
+                  <div className="text-slate-500">Regreso base</div>
+                  <div className="font-mono-num font-bold">{quote.returnToBaseKm} km</div>
                 </div>
-              </button>
-            );
-          })}
+                <div className="col-span-2 pt-1 border-t border-slate-200/60 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+                  Sector: <strong className="text-slate-900 dark:text-white">{quote.sectorName}</strong>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                Sectores ({citySectors.length})
+              </div>
+              <div className="max-h-48 overflow-y-auto space-y-1">
+                {citySectors.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      setDropoffLocation({ lat: s.centerLat, lng: s.centerLng, label: s.name });
+                      setCustomerAddress(`Sector ${s.name}, ${s.city}`);
+                    }}
+                    className={`w-full flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                      dropoffLocation.label === s.name
+                        ? 'border-[#FF4D2D] bg-[#FF4D2D]/10 text-[#FF4D2D] font-bold'
+                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.color }} />
+                      {s.name}
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      {s.zoneType === 'same' ? 'Mismo' : s.zoneType === 'near' ? 'Cercano' : 'Lejano'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSubTab('mandado')}
+              className="w-full rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 py-2 text-xs font-bold hover:opacity-90 transition"
+            >
+              Pedir mandado a este punto
+            </button>
+          </div>
         </div>
-      </section>
+      )}
 
       {/* RESTAURANTES */}
       {subTab === 'restaurantes' && (
@@ -952,6 +1067,7 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
 
             <LiveMap
               center={company.baseLocation}
+              city={company.city}
               darkMode={darkMode}
               primaryColor={company.primaryColor}
               baseLocation={company.baseLocation}
@@ -959,7 +1075,7 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
               dropoffLocation={dropoffLocation}
               routePickupToDrop={quote?.routePickupToDrop}
               routeReturnToBase={quote?.routeReturnToBase}
-              sectors={sectors.filter((s) => s.city.toLowerCase() === company.city.toLowerCase())}
+              sectors={citySectors}
               pickMode={pickMode}
               onMapPick={(pt) => {
                 if (pickMode === 'pickup') setPickupLocation(pt);
@@ -967,6 +1083,10 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
                   setDropoffLocation(pt);
                   setCustomerAddress(`Punto en mapa (${pt.lat.toFixed(4)}, ${pt.lng.toFixed(4)})`);
                 }
+              }}
+              onSectorClick={(s) => {
+                setDropoffLocation({ lat: s.centerLat, lng: s.centerLng, label: s.name });
+                setCustomerAddress(`Sector ${s.name}, ${s.city}`);
               }}
               className="h-80 w-full"
             />
@@ -1140,13 +1260,14 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
                   <div className="rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-4 py-2 text-center">
                     <div className="text-[10px] opacity-75">Código de entrega</div>
                     <div className="font-mono-num text-xl font-extrabold tracking-widest">
-                      {trackedOrder.deliveryCode}
+                      {myOrderCodes[trackedOrder.id] || trackedOrder.deliveryCode || '••••'}
                     </div>
                   </div>
                 </div>
 
                 <LiveMap
                   center={trackedOrder.dropoffLocation}
+                  city={company.city}
                   darkMode={darkMode}
                   primaryColor={company.primaryColor}
                   baseLocation={company.baseLocation}
@@ -1155,6 +1276,7 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
                   routePickupToDrop={trackedOrder.breakdown.routePickupToDrop}
                   routeReturnToBase={trackedOrder.breakdown.routeReturnToBase}
                   couriers={activeCourier ? [activeCourier] : []}
+                  sectors={citySectors}
                   className="h-64 w-full"
                 />
 

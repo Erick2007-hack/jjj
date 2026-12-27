@@ -198,7 +198,31 @@ function hasClaimedAdmin(): boolean {
   return state.staffInternal.some((s) => s.role === 'admin' && s.active) || Boolean(process.env.ADMIN_PASSCODE);
 }
 
-function sanitizeStateForClients(): PlatformState {
+function isValidLatLng(pt: unknown): pt is { lat: number; lng: number } {
+  if (!pt || typeof pt !== 'object') return false;
+  const { lat, lng } = pt as { lat: unknown; lng: unknown };
+  const la = Number(lat);
+  const ln = Number(lng);
+  return Number.isFinite(la) && Number.isFinite(ln) && la >= -90 && la <= 90 && ln >= -180 && ln <= 180;
+}
+
+const rateBuckets = new Map<string, number[]>();
+function rateLimit(bucket: string, maxRequests: number, windowMs: number) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = `${bucket}:${ip}`;
+    const now = Date.now();
+    const hits = (rateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+    if (hits.length >= maxRequests) {
+      return res.status(429).json({ error: 'Demasiadas solicitudes. Espera un momento e intenta de nuevo.' });
+    }
+    hits.push(now);
+    rateBuckets.set(key, hits);
+    next();
+  };
+}
+
+function sanitizeStateForClients(viewer?: AuthSessionUser | null): PlatformState {
   const staffPublic: StaffAccountPublic[] = state.staffInternal.map((s) => ({
     id: s.id,
     email: s.email,
@@ -208,6 +232,8 @@ function sanitizeStateForClients(): PlatformState {
     entityId: s.entityId,
     active: s.active,
   }));
+
+  const isPrivileged = Boolean(viewer);
 
   return {
     country: state.country,
@@ -221,7 +247,17 @@ function sanitizeStateForClients(): PlatformState {
       ...c,
       phonePrivate: c.phoneAuthorizedByCourier && c.phoneReleasedByManager ? c.phonePrivate : 'OCULTO',
     })),
-    orders: state.orders.map((o) => ({ ...o, customerPhonePrivate: undefined })),
+    orders: state.orders.map((o) => {
+      const canSeeCodes =
+        isPrivileged && (viewer?.role === 'admin' || viewer?.companyId === o.companyId);
+      return {
+        ...o,
+        customerPhonePrivate: undefined,
+        pickupCode: canSeeCodes ? o.pickupCode : '••••',
+        deliveryCode: canSeeCodes ? o.deliveryCode : '••••',
+        handoffCode: canSeeCodes ? o.handoffCode : o.handoffCode ? '••••' : undefined,
+      };
+    }),
     auditLogs: state.auditLogs,
     blockedEntities: state.blockedEntities,
     staffAccounts: staffPublic,
@@ -299,10 +335,18 @@ function resolveUserFromAccount(acc: StaffAccountInternal): AuthSessionUser {
 
 // Express + HTTP + WebSocket Server
 const app = express();
-app.use(express.json({ limit: '2mb' }));
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), payment=(), geolocation=(self)');
+  next();
+});
+app.use(express.json({ limit: '512kb' }));
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
 
 function broadcast(event: { type: string; payload: unknown; companyId?: string }) {
   const data = JSON.stringify(event);
@@ -361,10 +405,11 @@ wss.on('connection', (ws) => {
   });
 });
 
-// --- PUBLIC STATE ---
-app.get('/api/state', (_req, res) => {
+// --- PUBLIC STATE (masks verification codes unless authenticated staff) ---
+app.get('/api/state', (req, res) => {
   if (enforceExpiredMemberships()) persistState();
-  res.json(sanitizeStateForClients());
+  const viewer = getSessionUser(req);
+  res.json(sanitizeStateForClients(viewer));
 });
 
 // --- UNIFIED SINGLE LOGIN (Admin, Gerente, Domiciliario, Restaurante) ---
@@ -374,7 +419,7 @@ app.get('/api/auth/me', (req, res) => {
   res.json({ user });
 });
 
-app.post('/api/auth/claim-admin', (req, res) => {
+app.post('/api/auth/claim-admin', rateLimit('auth', 15, 5 * 60000), (req, res) => {
   if (hasClaimedAdmin()) {
     return res.status(403).json({ error: 'La cuenta principal de administrador ya fue configurada.' });
   }
@@ -399,7 +444,7 @@ app.post('/api/auth/claim-admin', (req, res) => {
   res.status(201).json({ user, token });
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', rateLimit('auth', 15, 5 * 60000), (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   if (!email || !password) {
@@ -432,7 +477,7 @@ app.post('/api/auth/login', (req, res) => {
 });
 
 // Unified Google Sign-In session mapping (detects exact role automatically from verified email)
-app.post('/api/auth/google-session', (req, res) => {
+app.post('/api/auth/google-session', rateLimit('auth', 15, 5 * 60000), (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const name = String(req.body?.name || '').trim().slice(0, 80);
   if (!email || !email.includes('@')) {
@@ -565,13 +610,13 @@ app.post('/api/auth/staff', requireRole(['admin', 'gerente']), (req, res) => {
 });
 
 // --- PRICING QUOTE ---
-app.post('/api/pricing/quote', async (req, res) => {
+app.post('/api/pricing/quote', rateLimit('quote', 90, 60000), async (req, res) => {
   try {
     const { companyId, pickupLocation, dropoffLocation, orderSubtotal } = req.body || {};
     const company = state.companies.find((c) => c.id === companyId);
     if (!company) return res.status(404).json({ error: 'Empresa no encontrada.' });
-    if (!pickupLocation || !dropoffLocation) {
-      return res.status(400).json({ error: 'Ubicaciones de recogida y entrega obligatorias.' });
+    if (!isValidLatLng(pickupLocation) || !isValidLatLng(dropoffLocation)) {
+      return res.status(400).json({ error: 'Coordenadas de recogida y entrega no válidas.' });
     }
     const referenceQuotes = state.orders
       .filter((o) => o.companyId === company.id && o.status !== 'cancelled')
@@ -599,7 +644,7 @@ app.post('/api/pricing/quote', async (req, res) => {
 });
 
 // --- ORDERS (Guest customers order with ZERO login, blocked if company membership expired!) ---
-app.post('/api/orders', async (req, res) => {
+app.post('/api/orders', rateLimit('orders', 25, 5 * 60000), async (req, res) => {
   try {
     enforceExpiredMemberships();
     const body = req.body || {};
@@ -781,6 +826,25 @@ app.post('/api/orders/:orderId/action', (req, res) => {
   const order = state.orders.find((o) => o.id === req.params.orderId);
   if (!order) return res.status(404).json({ error: 'Pedido no encontrado.' });
   const { action, code, prepMinutes, reason, courierId, ratingCourier, ratingRestaurant, location } = req.body || {};
+  const viewer = getSessionUser(req);
+  const staffActions = new Set([
+    'restaurant_accept',
+    'restaurant_ready',
+    'courier_accept',
+    'courier_reject',
+    'confirm_pickup',
+    'confirm_handoff',
+    'report_stranded',
+    'confirm_delivery',
+  ]);
+  if (staffActions.has(String(action))) {
+    if (!viewer) {
+      return res.status(401).json({ error: 'Inicia sesión para gestionar este pedido.' });
+    }
+    if (viewer.role !== 'admin' && viewer.companyId !== order.companyId) {
+      return res.status(403).json({ error: 'No tienes acceso a pedidos de otra empresa.' });
+    }
+  }
   const now = new Date().toISOString();
 
   switch (action) {
@@ -907,17 +971,20 @@ app.post('/api/orders/:orderId/action', (req, res) => {
   res.json({ order });
 });
 
-app.post('/api/orders/:orderId/messages', (req, res) => {
+app.post('/api/orders/:orderId/messages', rateLimit('chat', 40, 60000), (req, res) => {
   const order = state.orders.find((o) => o.id === req.params.orderId);
   if (!order) return res.status(404).json({ error: 'Pedido no encontrado.' });
   const text = String(req.body?.text || '').trim().slice(0, 600);
   if (!text) return res.status(400).json({ error: 'Mensaje vacío.' });
   const maskedText = text.replace(/\b\d{7,12}\b/g, '[teléfono protegido]');
+  const viewer = getSessionUser(req);
+  const senderRole: UserRole = viewer ? viewer.role : 'cliente';
+  const senderName = viewer ? viewer.name : String(req.body?.senderName || 'Cliente').slice(0, 60);
   const msg = {
     id: uid('msg'),
     orderId: order.id,
-    senderRole: (req.body?.senderRole || 'cliente') as UserRole,
-    senderName: String(req.body?.senderName || 'Usuario').slice(0, 60),
+    senderRole,
+    senderName,
     text: maskedText,
     createdAt: new Date().toISOString(),
   };
@@ -929,12 +996,22 @@ app.post('/api/orders/:orderId/messages', (req, res) => {
   res.status(201).json({ message: msg });
 });
 
-app.patch('/api/couriers/:courierId', (req, res) => {
+app.patch('/api/couriers/:courierId', requireRole(['admin', 'gerente', 'domiciliario']), (req, res) => {
+  const actor = (req as Request & { sessionUser?: AuthSessionUser }).sessionUser!;
   const c = state.couriers.find((x) => x.id === req.params.courierId);
   if (!c) return res.status(404).json({ error: 'Domiciliario no encontrado.' });
+  if (actor.role !== 'admin' && actor.companyId !== c.companyId) {
+    return res.status(403).json({ error: 'No tienes permiso sobre domiciliarios de otra empresa.' });
+  }
+  if (actor.role === 'domiciliario' && actor.entityId && actor.entityId !== c.id) {
+    return res.status(403).json({ error: 'Solo puedes actualizar tu propio perfil.' });
+  }
   const body = req.body || {};
-  if (body.status) c.status = body.status as CourierStatus;
-  if (body.location) {
+  const allowedStatuses: CourierStatus[] = ['LIBRE', 'OCUPADO', 'EN_PROBLEMA', 'VARADO', 'DESCANSO', 'NO_DISPONIBLE'];
+  if (body.status && allowedStatuses.includes(body.status as CourierStatus)) {
+    c.status = body.status as CourierStatus;
+  }
+  if (body.location && isValidLatLng(body.location)) {
     c.location = { lat: Number(body.location.lat), lng: Number(body.location.lng), label: c.name };
     c.lastLocationShareAt = new Date().toISOString();
   }
@@ -943,6 +1020,9 @@ app.patch('/api/couriers/:courierId', (req, res) => {
     if (!body.phoneAuthorizedByCourier) c.phoneReleasedByManager = false;
   }
   if (typeof body.phoneReleasedByManager === 'boolean') {
+    if (actor.role !== 'admin' && actor.role !== 'gerente') {
+      return res.status(403).json({ error: 'Solo el gerente puede liberar el número de contacto.' });
+    }
     if (body.phoneReleasedByManager && !c.phoneAuthorizedByCourier) {
       return res.status(403).json({ error: 'El domiciliario no ha autorizado liberar su número.' });
     }
@@ -960,6 +1040,9 @@ app.patch('/api/couriers/:courierId', (req, res) => {
     }
   }
   if (typeof body.isBlocked === 'boolean') {
+    if (actor.role !== 'admin' && actor.role !== 'gerente') {
+      return res.status(403).json({ error: 'Solo admin o gerente puede bloquear domiciliarios.' });
+    }
     c.isBlocked = body.isBlocked;
     if (body.isBlocked) c.status = 'NO_DISPONIBLE';
   }
@@ -1216,15 +1299,35 @@ app.post('/api/companies', requireRole(['admin']), (req, res) => {
 
 app.post('/api/sectors', requireRole(['admin']), (req, res) => {
   const b = req.body || {};
-  if (!b.city || !b.name) return res.status(400).json({ error: 'Ciudad y nombre del sector obligatorios.' });
+  const city = String(b.city || '').trim().slice(0, 60);
+  const name = String(b.name || '').trim().slice(0, 60);
+  if (!city || !name) return res.status(400).json({ error: 'Ciudad y nombre del sector obligatorios.' });
+  const centerLat = Number(b.centerLat);
+  const centerLng = Number(b.centerLng);
+  if (!isValidLatLng({ lat: centerLat, lng: centerLng })) {
+    return res.status(400).json({ error: 'Coordenadas del sector no válidas.' });
+  }
+  const exists = state.sectors.find(
+    (s) => s.city.toLowerCase() === city.toLowerCase() && s.name.toLowerCase() === name.toLowerCase()
+  );
+  if (exists) {
+    exists.zoneType = ['same', 'near', 'far'].includes(b.zoneType) ? b.zoneType : exists.zoneType;
+    exists.centerLat = centerLat;
+    exists.centerLng = centerLng;
+    exists.radiusKm = Math.max(0.3, Math.min(20, Number(b.radiusKm || exists.radiusKm)));
+    exists.color = exists.zoneType === 'same' ? '#10B981' : exists.zoneType === 'far' ? '#F59E0B' : '#3B82F6';
+    persistState();
+    broadcast({ type: 'state:sync', payload: sanitizeStateForClients() });
+    return res.json({ sector: exists });
+  }
   const sector: CitySector = {
     id: uid('sec'),
-    city: String(b.city).trim(),
-    country: String(b.country || state.country).trim(),
-    name: String(b.name).trim(),
+    city,
+    country: String(b.country || state.country).trim().slice(0, 60),
+    name,
     zoneType: ['same', 'near', 'far'].includes(b.zoneType) ? b.zoneType : 'near',
-    centerLat: Number(b.centerLat || 4.142),
-    centerLng: Number(b.centerLng || -73.625),
+    centerLat,
+    centerLng,
     radiusKm: Math.max(0.3, Math.min(20, Number(b.radiusKm || 1.2))),
     color: b.zoneType === 'same' ? '#10B981' : b.zoneType === 'far' ? '#F59E0B' : '#3B82F6',
   };
@@ -1232,6 +1335,15 @@ app.post('/api/sectors', requireRole(['admin']), (req, res) => {
   persistState();
   broadcast({ type: 'state:sync', payload: sanitizeStateForClients() });
   res.status(201).json({ sector });
+});
+
+app.delete('/api/sectors/:sectorId', requireRole(['admin']), (req, res) => {
+  const idx = state.sectors.findIndex((s) => s.id === req.params.sectorId);
+  if (idx === -1) return res.status(404).json({ error: 'Sector no encontrado.' });
+  const [removed] = state.sectors.splice(idx, 1);
+  persistState();
+  broadcast({ type: 'state:sync', payload: sanitizeStateForClients() });
+  res.json({ removed });
 });
 
 app.post('/api/restaurants', requireRole(['admin', 'gerente']), (req, res) => {

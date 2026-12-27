@@ -89,6 +89,8 @@ export default function App() {
   const [toast, setToast] = useState<AlertToast | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const wsRef = useRef<WebSocket | null>(null);
+  const authTokenRef = useRef<string | null>(null);
+  authTokenRef.current = authToken;
 
   // Sync Tailwind v4 class-based dark mode on <html>
   useEffect(() => {
@@ -177,7 +179,16 @@ export default function App() {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'state:sync' && msg.payload) {
-            setState(msg.payload);
+            if (authTokenRef.current) {
+              fetch('/api/state', { headers: { Authorization: `Bearer ${authTokenRef.current}` } })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((data) => {
+                  if (alive && data && Array.isArray(data.companies)) setState(data);
+                })
+                .catch(() => {});
+            } else {
+              setState(msg.payload);
+            }
           } else if (msg.type === 'alarm:new_order') {
             triggerOrderAlarm({ repeat: true, urgent: false });
             showLocalNotification(
@@ -261,15 +272,16 @@ export default function App() {
   );
 
   const apiCall = useCallback(
-    async (url: string, method: string, body: Record<string, unknown>) => {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    async (url: string, method: string, body?: Record<string, unknown>) => {
+      const headers: Record<string, string> = {};
+      if (body) headers['Content-Type'] = 'application/json';
       if (authToken) {
         headers.Authorization = `Bearer ${authToken}`;
       }
       const res = await fetch(url, {
         method,
         headers,
-        body: JSON.stringify(body),
+        body: body ? JSON.stringify(body) : undefined,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Error en la operación');
@@ -285,6 +297,12 @@ export default function App() {
       if (user.companySlug) {
         setSelectedSlug(user.companySlug);
       }
+      fetch('/api/state', { headers: { Authorization: `Bearer ${token}` } })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data && Array.isArray(data.companies)) setState(data);
+        })
+        .catch(() => {});
       navigate(STAFF_ROUTES[user.role], true);
       setToast({
         id: `${Date.now()}`,
@@ -515,6 +533,7 @@ export default function App() {
           <AdminGeneralView
             country={state.country}
             currency={state.currency}
+            darkMode={darkMode}
             companies={state.companies}
             sectors={state.sectors}
             orders={state.orders}
@@ -528,6 +547,9 @@ export default function App() {
             }}
             onCreateSector={async (body) => {
               await apiCall('/api/sectors', 'POST', body);
+            }}
+            onDeleteSector={async (sectorId) => {
+              await apiCall(`/api/sectors/${sectorId}`, 'DELETE');
             }}
             onUpdatePlatform={async (body) => {
               await apiCall('/api/platform', 'PATCH', body);

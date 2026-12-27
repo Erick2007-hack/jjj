@@ -344,6 +344,7 @@ export const DomiciliarioView: React.FC<DomiciliarioViewProps> = ({
 
               <LiveMap
                 center={activeOrder.dropoffLocation}
+                city={company.city}
                 darkMode={darkMode}
                 primaryColor={company.primaryColor}
                 baseLocation={company.baseLocation}
