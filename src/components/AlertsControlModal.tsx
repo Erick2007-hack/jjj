@@ -44,7 +44,7 @@ export const AlertsControlModal: React.FC<AlertsControlModalProps> = ({ onClose 
     if (settings.backgroundGuard) await enableBackgroundGuard();
     if (res === 'granted') {
       showBackgroundOrderNotification(
-        'DomiYa — Alertas activas',
+        'Alertas activas',
         'Recibirás notificaciones con tono largo y vibración incluso en segundo plano.',
         { urgent: false }
       );

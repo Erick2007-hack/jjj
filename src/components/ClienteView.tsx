@@ -30,6 +30,7 @@ import type {
   Courier,
   DeliveryOrder,
   GeoPoint,
+  LoyaltyCard,
   MenuItem,
   OrderItem,
   PaymentMethod,
@@ -37,9 +38,10 @@ import type {
   Restaurant,
   SavedAddress,
 } from '../lib/types';
-import { formatCOPShort, haversineKm } from '../lib/pricing';
+import { calculateDeliveryPrice, formatCOPShort, haversineKm } from '../lib/pricing';
 import { LiveMap } from './LiveMap';
 import { InAppComms } from './InAppComms';
+import { LoyaltyStampCard } from './LoyaltyStampCard';
 
 interface ClienteViewProps {
   company: Company;
@@ -47,6 +49,7 @@ interface ClienteViewProps {
   restaurants: Restaurant[];
   couriers: Courier[];
   orders: DeliveryOrder[];
+  loyaltyCards: LoyaltyCard[];
   darkMode: boolean;
   onCreateOrder: (payload: Record<string, unknown>) => Promise<DeliveryOrder>;
   onOrderAction: (orderId: string, body: Record<string, unknown>) => Promise<void>;
@@ -133,6 +136,7 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
   restaurants,
   couriers,
   orders,
+  loyaltyCards,
   darkMode,
   onCreateOrder,
   onOrderAction,
@@ -166,6 +170,7 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
   const [recipientName, setRecipientName] = useState('');
   const [needsCutlery, setNeedsCutlery] = useState(true);
   const [couponCode, setCouponCode] = useState('');
+  const [useLoyaltyReward, setUseLoyaltyReward] = useState(false);
 
   const [tipAmount, setTipAmount] = useState(0);
   const [scheduledFor, setScheduledFor] = useState('');
@@ -349,6 +354,23 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
 
   useEffect(() => {
     let cancelled = false;
+    // 1. Instant 0ms local calculation based on sector minimum + route + empty return
+    calculateDeliveryPrice({
+      baseLocation: company.baseLocation,
+      pickupLocation: effectivePickup,
+      dropoffLocation,
+      city: company.city,
+      sectors,
+      pricing: company.pricing,
+      orderSubtotal: subTab === 'mandado' ? Number(errandBudget || 0) : subtotal,
+      useOsrm: false,
+    })
+      .then((instant) => {
+        if (!cancelled) setQuote(instant);
+      })
+      .catch(() => {});
+
+    // 2. Refine in background with real OSRM street route from server
     const run = async () => {
       setQuoteLoading(true);
       try {
@@ -364,7 +386,7 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
         });
         if (!res.ok) return;
         const data = await res.json();
-        if (!cancelled) setQuote(data.breakdown);
+        if (!cancelled && data?.breakdown) setQuote(data.breakdown);
       } finally {
         if (!cancelled) setQuoteLoading(false);
       }
@@ -374,7 +396,38 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [company.id, effectivePickup.lat, effectivePickup.lng, dropoffLocation.lat, dropoffLocation.lng, subtotal, subTab, errandBudget]);
+  }, [
+    company.id,
+    company.city,
+    company.baseLocation.lat,
+    company.baseLocation.lng,
+    company.pricing,
+    sectors,
+    effectivePickup.lat,
+    effectivePickup.lng,
+    dropoffLocation.lat,
+    dropoffLocation.lng,
+    subtotal,
+    subTab,
+    errandBudget,
+  ]);
+
+  const activeCartRest = useMemo(() => {
+    if (selectedRest) return selectedRest;
+    if (cart.length > 0) return restaurants.find((r) => r.menu.some((m) => m.id === cart[0].menuItemId)) || null;
+    return null;
+  }, [selectedRest, cart, restaurants]);
+
+  const activeLoyaltyCard = useMemo(() => {
+    if (!activeCartRest) return null;
+    const key = customerName.trim().toLowerCase();
+    if (!key) return null;
+    return (
+      loyaltyCards.find(
+        (c) => c.companyId === company.id && c.restaurantId === activeCartRest.id && c.customerKey === key
+      ) || null
+    );
+  }, [loyaltyCards, company.id, activeCartRest, customerName]);
 
   const customerDeliveryCharge = quote
     ? company.pricing.deliveryPayer === 'restaurante'
@@ -392,7 +445,11 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
   }, [couponCode, customerDeliveryCharge]);
 
   const effectiveSubtotal = subTab === 'mandado' ? Math.max(0, Number(errandBudget || 0)) : subtotal;
-  const grandTotal = Math.max(0, effectiveSubtotal + customerDeliveryCharge - couponDiscount + tipAmount);
+  const loyaltyDiscount =
+    subTab !== 'mandado' && useLoyaltyReward && activeLoyaltyCard?.rewardReady
+      ? Math.round(effectiveSubtotal * 0.5)
+      : 0;
+  const grandTotal = Math.max(0, effectiveSubtotal + customerDeliveryCharge - couponDiscount - loyaltyDiscount + tipAmount);
   const cashChangeNeeded = cashExact ? 0 : Math.max(0, cashBillAmount - grandTotal);
 
   const addToCart = (rest: Restaurant, item: MenuItem) => {
@@ -498,6 +555,7 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
         customerAddress: customerAddress.trim(),
         customerNote: customerNote.trim() || undefined,
         scheduledFor: scheduledFor || undefined,
+        useLoyaltyReward: type === 'restaurant' && useLoyaltyReward && Boolean(activeLoyaltyCard?.rewardReady),
         pickupLocation: effectivePickup,
         dropoffLocation,
       });
@@ -508,6 +566,7 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
       }
       setCart([]);
       setErrandDescription('');
+      setUseLoyaltyReward(false);
       setCartOpen(false);
       setActiveOrderId(created.id);
       setSubTab('pedidos');
@@ -865,9 +924,17 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
 
           <div className="lg:col-span-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-900 dark:text-white">Tarifa automática</span>
+              <div>
+                <span className="text-xs font-bold text-slate-900 dark:text-white">Tarifa automática</span>
+                {quote && (
+                  <div className="text-[10px] text-slate-500">
+                    {quote.winnerBasis === 'sector_min' ? 'Mínimo del sector' : 'Ruta real + regreso'}
+                    {quoteLoading ? ' · afinando...' : quote.usedOsrm ? ' · OSRM' : ''}
+                  </div>
+                )}
+              </div>
               <span className="font-mono-num text-lg font-extrabold text-[#FF4D2D]">
-                {quoteLoading ? '...' : quote ? formatCOPShort(customerDeliveryCharge) : '$0'}
+                {quote ? formatCOPShort(customerDeliveryCharge) : '$0'}
               </span>
             </div>
             {quote && (
@@ -880,8 +947,15 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
                   <div className="text-slate-500">Regreso base</div>
                   <div className="font-mono-num font-bold">{quote.returnToBaseKm} km</div>
                 </div>
-                <div className="col-span-2 pt-1 border-t border-slate-200/60 dark:border-slate-800 text-slate-600 dark:text-slate-300">
-                  Sector: <strong className="text-slate-900 dark:text-white">{quote.sectorName}</strong>
+                <div className="col-span-2 pt-1 border-t border-slate-200/60 dark:border-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+                  <span>
+                    Sector: <strong className="text-slate-900 dark:text-white">{quote.sectorName}</strong>
+                  </span>
+                  {quote.sectorMinPrice > 0 && (
+                    <span className="font-mono-num text-[10px] text-slate-500">
+                      Mín. {formatCOPShort(quote.sectorMinPrice)}
+                    </span>
+                  )}
                 </div>
               </div>
             )}
@@ -1017,11 +1091,11 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
           </div>
 
           {selectedRest && (
-            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6">
+            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
               <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
                 <div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    {selectedRest.category} · {selectedRest.address}
+                    {selectedRest.category} · {selectedRest.address} {!selectedRest.isOpen ? '· CERRADO' : ''}
                   </div>
                   <h2 className="mt-0.5 text-xl font-extrabold text-slate-900 dark:text-white">
                     {selectedRest.name}
@@ -1034,24 +1108,48 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+              <LoyaltyStampCard
+                restaurantName={selectedRest.name}
+                card={
+                  loyaltyCards.find(
+                    (c) =>
+                      c.companyId === company.id &&
+                      c.restaurantId === selectedRest.id &&
+                      c.customerKey === customerName.trim().toLowerCase()
+                  ) || null
+                }
+                primaryColor={company.primaryColor}
+              />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {selectedRest.menu.map((item) => {
                   const inCart = cart.find((c) => c.menuItemId === item.id);
+                  const disabled = !item.available || !selectedRest.isOpen;
                   return (
                     <div
                       key={item.id}
-                      className="flex items-center justify-between gap-4 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4"
+                      className={`flex items-center justify-between gap-4 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-4 ${
+                        disabled ? 'opacity-60' : ''
+                      }`}
                     >
-                      <div className="min-w-0">
-                        <div className="font-semibold text-sm text-slate-900 dark:text-white">{item.name}</div>
-                        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                          {item.description}
-                        </div>
-                        <div className="mt-2 font-mono-num text-sm font-bold text-[#FF4D2D]">
-                          {formatCOPShort(item.price)}
+                      <div className="flex items-center gap-3 min-w-0">
+                        {item.image && (
+                          <img src={item.image} alt={item.name} className="h-12 w-12 rounded-xl object-cover shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm text-slate-900 dark:text-white">{item.name}</div>
+                          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                            {item.description}
+                          </div>
+                          <div className="mt-2 font-mono-num text-sm font-bold text-[#FF4D2D]">
+                            {formatCOPShort(item.price)}
+                          </div>
                         </div>
                       </div>
-                      {inCart ? (
+                      {disabled ? (
+                        <span className="shrink-0 text-[11px] font-bold text-slate-500">
+                          {!selectedRest.isOpen ? 'Cerrado' : 'Agotado'}
+                        </span>
+                      ) : inCart ? (
                         <div className="flex items-center gap-2 shrink-0">
                           <button
                             onClick={() => updateQty(item.id, -1)}
@@ -1527,6 +1625,18 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
               className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm outline-none"
             />
 
+            {activeLoyaltyCard?.rewardReady && (
+              <label className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-400 bg-emerald-50 dark:bg-emerald-950/30 p-3 text-xs font-bold text-emerald-800 dark:text-emerald-200 cursor-pointer">
+                <span>Usar premio Tarjetero 15/15 (50% dto. en platos)</span>
+                <input
+                  type="checkbox"
+                  checked={useLoyaltyReward}
+                  onChange={(e) => setUseLoyaltyReward(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-600"
+                />
+              </label>
+            )}
+
             <div className="rounded-2xl bg-slate-100 dark:bg-slate-800/80 p-4 space-y-1.5 text-sm">
               <div className="flex justify-between text-slate-600 dark:text-slate-400">
                 <span>Subtotal productos</span>
@@ -1534,8 +1644,14 @@ export const ClienteView: React.FC<ClienteViewProps> = ({
               </div>
               <div className="flex justify-between text-slate-600 dark:text-slate-400">
                 <span>Domicilio ({quote ? `${quote.pickupToDropKm} km` : '...'})</span>
-                <span className="font-mono-num">{quoteLoading ? '...' : formatCOPShort(customerDeliveryCharge)}</span>
+                <span className="font-mono-num">{quote ? formatCOPShort(customerDeliveryCharge) : '...'}</span>
               </div>
+              {loyaltyDiscount > 0 && (
+                <div className="flex justify-between text-emerald-600 dark:text-emerald-400 font-semibold">
+                  <span>Premio Tarjetero (50%)</span>
+                  <span className="font-mono-num">-{formatCOPShort(loyaltyDiscount)}</span>
+                </div>
+              )}
               {couponDiscount > 0 && (
                 <div className="flex justify-between text-emerald-600 dark:text-emerald-400 font-semibold">
                   <span>Descuento cupón ({couponCode})</span>

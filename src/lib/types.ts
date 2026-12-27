@@ -117,6 +117,7 @@ export interface Company {
   primaryColor: string;
   secondaryColor: string;
   logoText: string;
+  logoUrl?: string;
   managerName: string;
   managerEmail: string;
   managerUid: string;
@@ -252,6 +253,8 @@ export interface DeliveryOrder {
   items: OrderItem[];
   subtotal: number;
   discountAmount?: number;
+  loyaltyDiscountAmount?: number;
+  loyaltyRewardUsed?: boolean;
   tipAmount: number;
   deliveryFee: number;
   totalAmount: number;
@@ -332,9 +335,24 @@ export interface StaffAccountPublic {
   active: boolean;
 }
 
+export interface LoyaltyCard {
+  id: string;
+  companyId: string;
+  restaurantId: string;
+  customerKey: string;
+  customerName: string;
+  completedCount: number; // 0..15 stamps
+  totalSpentInCycle: number;
+  rewardReady: boolean;
+  rewardCredit: number; // 50% of avg order subtotal unlocked at 15/15
+  redeemedCount: number;
+  updatedAt: string;
+}
+
 export interface PlatformState {
   country: string;
   currency: string;
+  aiMenuEnabled?: boolean;
   sectors: CitySector[];
   membershipPlans: MembershipPlan[];
   membershipLogs: MembershipLog[];
@@ -342,6 +360,7 @@ export interface PlatformState {
   restaurants: Restaurant[];
   couriers: Courier[];
   orders: DeliveryOrder[];
+  loyaltyCards?: LoyaltyCard[];
   auditLogs: AuditLog[];
   blockedEntities: BlockedEntity[];
   staffAccounts?: StaffAccountPublic[];

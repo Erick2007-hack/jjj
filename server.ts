@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { INITIAL_STATE } from './src/lib/seedData.ts';
 import { calculateDeliveryPrice, haversineKm } from './src/lib/pricing.ts';
+import { generateMenuFromMedia, type MediaBlockInput } from './src/lib/geminiMenu.ts';
 import type {
   AuditLog,
   AuthSessionUser,
@@ -14,8 +15,10 @@ import type {
   Courier,
   CourierStatus,
   DeliveryOrder,
+  LoyaltyCard,
   MembershipLog,
   MembershipPlan,
+  MenuItem,
   PlatformState,
   Restaurant,
   StaffAccountPublic,
@@ -24,7 +27,7 @@ import type {
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_FILE = path.resolve(process.cwd(), '.data-store.json');
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_COOKIE_NAME = 'domiya_session';
 const OWNER_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'ericksantiagoenriquezgamboa9@gmail.com').toLowerCase();
 const WEEK_MS = 7 * 86400000;
 const FIREBASE_CONFIG_PATH = path.resolve(process.cwd(), 'firebase-applet-config.json');
@@ -87,6 +90,7 @@ interface StaffAccountInternal extends StaffAccountPublic {
 
 interface StoredData extends PlatformState {
   staffInternal: StaffAccountInternal[];
+  sessionSecret?: string;
 }
 
 function hashPassword(password: string): string {
@@ -144,6 +148,8 @@ function loadState(): StoredData {
         return {
           ...INITIAL_STATE,
           ...parsed,
+          aiMenuEnabled: typeof parsed.aiMenuEnabled === 'boolean' ? parsed.aiMenuEnabled : true,
+          loyaltyCards: Array.isArray(parsed.loyaltyCards) ? parsed.loyaltyCards : INITIAL_STATE.loyaltyCards || [],
           membershipPlans: Array.isArray(parsed.membershipPlans)
             ? parsed.membershipPlans
             : INITIAL_STATE.membershipPlans,
@@ -151,6 +157,9 @@ function loadState(): StoredData {
             ? parsed.membershipLogs
             : INITIAL_STATE.membershipLogs,
           staffInternal: Array.isArray(parsed.staffInternal) ? parsed.staffInternal : [],
+          sessionSecret: typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 32
+            ? parsed.sessionSecret
+            : undefined,
         };
       }
     }
@@ -159,11 +168,22 @@ function loadState(): StoredData {
   }
   return {
     ...JSON.parse(JSON.stringify(INITIAL_STATE)),
+    aiMenuEnabled: true,
+    loyaltyCards: INITIAL_STATE.loyaltyCards ? JSON.parse(JSON.stringify(INITIAL_STATE.loyaltyCards)) : [],
     staffInternal: [],
   };
 }
 
 let state: StoredData = loadState();
+if (!state.sessionSecret) {
+  state.sessionSecret = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+  try {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(state), 'utf-8');
+  } catch {
+    // Ignore read-only fs
+  }
+}
+const SESSION_SECRET = process.env.SESSION_SECRET || state.sessionSecret;
 
 function persistState() {
   try {
@@ -291,6 +311,7 @@ function sanitizeStateForClients(viewer?: AuthSessionUser | null): PlatformState
   return {
     country: state.country,
     currency: state.currency,
+    aiMenuEnabled: state.aiMenuEnabled !== false,
     sectors: state.sectors,
     membershipPlans: state.membershipPlans,
     membershipLogs: state.membershipLogs,
@@ -311,6 +332,7 @@ function sanitizeStateForClients(viewer?: AuthSessionUser | null): PlatformState
         handoffCode: canSeeCodes ? o.handoffCode : o.handoffCode ? '••••' : undefined,
       };
     }),
+    loyaltyCards: Array.isArray(state.loyaltyCards) ? state.loyaltyCards : [],
     auditLogs: state.auditLogs,
     blockedEntities: state.blockedEntities,
     staffAccounts: staffPublic,
@@ -318,11 +340,103 @@ function sanitizeStateForClients(viewer?: AuthSessionUser | null): PlatformState
   };
 }
 
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie || '';
+  const out: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${7 * 24 * 3600}`,
+    isSecure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isSecure) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response) {
+  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    isSecure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isSecure) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
 function getSessionUser(req: Request): AuthSessionUser | null {
   const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice(7).trim();
-  return verifySessionToken(token);
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const verified = verifySessionToken(token);
+    if (verified) return verified;
+  }
+  const cookieToken = parseCookies(req)[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    return verifySessionToken(cookieToken);
+  }
+  return null;
+}
+
+function stampLoyaltyCard(order: DeliveryOrder) {
+  if (order.orderType !== 'restaurant' || !order.restaurantId) return;
+  if (!Array.isArray(state.loyaltyCards)) state.loyaltyCards = [];
+  const customerKey = order.customerName.trim().toLowerCase();
+  if (!customerKey) return;
+  let card = state.loyaltyCards.find(
+    (x) => x.companyId === order.companyId && x.restaurantId === order.restaurantId && x.customerKey === customerKey
+  );
+  if (!card) {
+    card = {
+      id: uid('loy'),
+      companyId: order.companyId,
+      restaurantId: order.restaurantId,
+      customerKey,
+      customerName: order.customerName.trim(),
+      completedCount: 0,
+      totalSpentInCycle: 0,
+      rewardReady: false,
+      rewardCredit: 0,
+      redeemedCount: 0,
+      updatedAt: new Date().toISOString(),
+    };
+    state.loyaltyCards.push(card);
+  }
+  if (!card.rewardReady) {
+    card.completedCount = Math.min(15, card.completedCount + 1);
+    card.totalSpentInCycle += Math.max(0, Math.round(order.subtotal));
+    if (card.completedCount >= 15) {
+      card.rewardReady = true;
+      card.rewardCredit = Math.max(5000, Math.round((card.totalSpentInCycle / 15) * 0.5));
+      addAudit(
+        order.companyId,
+        'sistema',
+        'Tarjetero 15 pedidos',
+        '¡Premio 50% desbloqueado!',
+        `${order.customerName} completó 15 pedidos en ${order.restaurantName || 'el restaurante'} y desbloqueó $${card.rewardCredit.toLocaleString('es-CO')} (50% saldo).`
+      );
+    }
+  }
+  card.updatedAt = new Date().toISOString();
 }
 
 function requireRole(roles: Exclude<UserRole, 'cliente'>[]) {
@@ -393,7 +507,7 @@ app.set('trust proxy', 1);
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), payment=(), geolocation=(self)');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), payment=(), geolocation=(self)');
   next();
 });
 app.use(express.json({ limit: '512kb' }));
@@ -472,9 +586,43 @@ app.get('/api/auth/me', (req, res) => {
   res.json({ user });
 });
 
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/change-password', requireRole(['admin', 'gerente', 'restaurante', 'domiciliario']), (req, res) => {
+  const actor = (req as Request & { sessionUser?: AuthSessionUser }).sessionUser!;
+  const newPassword = String(req.body?.newPassword || '');
+  if (newPassword.length < 6) {
+    return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+  }
+  const existing = state.staffInternal.find((s) => s.email.toLowerCase() === actor.email.toLowerCase());
+  if (existing) {
+    existing.passwordHash = hashPassword(newPassword);
+    existing.active = true;
+  } else {
+    state.staffInternal.push({
+      id: actor.id,
+      email: actor.email.toLowerCase(),
+      name: actor.name,
+      role: actor.role,
+      companyId: actor.companyId,
+      entityId: actor.entityId,
+      active: true,
+      passwordHash: hashPassword(newPassword),
+    });
+  }
+  persistState();
+  broadcast({ type: 'state:sync', payload: sanitizeStateForClients() });
+  res.json({ ok: true });
+});
+
 app.post('/api/auth/claim-admin', rateLimit('auth', 15, 5 * 60000), (req, res) => {
   if (hasClaimedAdmin()) {
-    return res.status(403).json({ error: 'La cuenta principal de administrador ya fue configurada.' });
+    return res.status(403).json({
+      error: 'La cuenta de Admin ya fue configurada. Cambia a "Ya tengo cuenta" e ingresa con tu clave o Google.',
+    });
   }
   const email = String(req.body?.email || OWNER_ADMIN_EMAIL).trim().toLowerCase();
   const password = String(req.body?.password || '');
@@ -492,12 +640,14 @@ app.post('/api/auth/claim-admin', rateLimit('auth', 15, 5 * 60000), (req, res) =
   };
   state.staffInternal.push(acc);
   persistState();
+  broadcast({ type: 'state:sync', payload: sanitizeStateForClients() });
   const user = resolveUserFromAccount(acc);
   const token = signSessionToken(user);
+  setSessionCookie(req, res, token);
   res.status(201).json({ user, token });
 });
 
-app.post('/api/auth/login', rateLimit('auth', 15, 5 * 60000), (req, res) => {
+app.post('/api/auth/login', rateLimit('auth', 20, 5 * 60000), (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   if (!email || !password) {
@@ -517,7 +667,9 @@ app.post('/api/auth/login', rateLimit('auth', 15, 5 * 60000), (req, res) => {
       name: 'Admin General',
       role: 'admin',
     };
-    return res.json({ user, token: signSessionToken(user) });
+    const token = signSessionToken(user);
+    setSessionCookie(req, res, token);
+    return res.json({ user, token });
   }
 
   const acc = state.staffInternal.find((s) => s.email.toLowerCase() === email && s.active);
@@ -529,21 +681,26 @@ app.post('/api/auth/login', rateLimit('auth', 15, 5 * 60000), (req, res) => {
       state.couriers.some((c) => c.loginEmail?.toLowerCase() === email);
     if (knownUnconfigured) {
       return res.status(401).json({
-        error: 'Esta cuenta aún no tiene contraseña asignada. Activa tu clave o pide al Admin/Gerente asignarla.',
+        error: 'Esta cuenta aún no tiene contraseña asignada. Entra con Google o pide al Admin/Gerente asignarla.',
       });
     }
     return res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
   }
   if (!verifyPassword(password, acc.passwordHash)) {
-    return res.status(401).json({ error: 'Contraseña incorrecta.' });
+    return res.status(401).json({
+      error: acc.role === 'admin'
+        ? 'Contraseña incorrecta para Admin. Si la olvidaste, pulsa "Continuar con Google" y cámbiala adentro.'
+        : 'Contraseña incorrecta.',
+    });
   }
   const user = resolveUserFromAccount(acc);
   const token = signSessionToken(user);
+  setSessionCookie(req, res, token);
   res.json({ user, token });
 });
 
 // Unified Google Sign-In session mapping (cryptographically verifies Firebase ID token server-side)
-app.post('/api/auth/google-session', rateLimit('auth', 15, 5 * 60000), async (req, res) => {
+app.post('/api/auth/google-session', rateLimit('auth', 20, 5 * 60000), async (req, res) => {
   const idToken = String(req.body?.idToken || '');
   if (!idToken) {
     return res.status(400).json({ error: 'Token de Google requerido.' });
@@ -562,14 +719,18 @@ app.post('/api/auth/google-session', rateLimit('auth', 15, 5 * 60000), async (re
       name: name || 'Admin General',
       role: 'admin',
     };
-    return res.json({ user, token: signSessionToken(user) });
+    const token = signSessionToken(user);
+    setSessionCookie(req, res, token);
+    return res.json({ user, token });
   }
 
   // 2. Registered staff account
   const acc = state.staffInternal.find((s) => s.email.toLowerCase() === email && s.active);
   if (acc) {
     const user = resolveUserFromAccount(acc);
-    return res.json({ user, token: signSessionToken(user) });
+    const token = signSessionToken(user);
+    setSessionCookie(req, res, token);
+    return res.json({ user, token });
   }
 
   // 3. Match company manager email
@@ -583,7 +744,9 @@ app.post('/api/auth/google-session', rateLimit('auth', 15, 5 * 60000), async (re
       companyId: mgrCompany.id,
       companySlug: mgrCompany.slug,
     };
-    return res.json({ user, token: signSessionToken(user) });
+    const token = signSessionToken(user);
+    setSessionCookie(req, res, token);
+    return res.json({ user, token });
   }
 
   // 4. Match restaurant login email
@@ -599,7 +762,9 @@ app.post('/api/auth/google-session', rateLimit('auth', 15, 5 * 60000), async (re
       companySlug: comp?.slug,
       entityId: rest.id,
     };
-    return res.json({ user, token: signSessionToken(user) });
+    const token = signSessionToken(user);
+    setSessionCookie(req, res, token);
+    return res.json({ user, token });
   }
 
   // 5. Match courier login email
@@ -615,7 +780,9 @@ app.post('/api/auth/google-session', rateLimit('auth', 15, 5 * 60000), async (re
       companySlug: comp?.slug,
       entityId: courier.id,
     };
-    return res.json({ user, token: signSessionToken(user) });
+    const token = signSessionToken(user);
+    setSessionCookie(req, res, token);
+    return res.json({ user, token });
   }
 
   return res.status(403).json({
@@ -781,7 +948,34 @@ app.post('/api/orders', rateLimit('orders', 25, 5 * 60000), async (req, res) => 
       discountAmount = Math.min(deliveryFeeChargedToCustomer, 2000);
     }
 
-    const totalAmount = Math.max(0, subtotal + deliveryFeeChargedToCustomer - discountAmount + tipAmount);
+    // Loyalty 15-order stamp card redemption (50% discount / credit at this restaurant)
+    let loyaltyDiscountAmount = 0;
+    let loyaltyRewardUsed = false;
+    if (body.useLoyaltyReward && orderType === 'restaurant' && body.restaurantId && Array.isArray(state.loyaltyCards)) {
+      const custKey = customerName.toLowerCase();
+      const card = state.loyaltyCards.find(
+        (x) => x.companyId === company.id && x.restaurantId === body.restaurantId && x.customerKey === custKey
+      );
+      if (card && card.rewardReady) {
+        loyaltyDiscountAmount = Math.min(Math.round(subtotal * 0.5), Math.max(card.rewardCredit, Math.round(subtotal * 0.5)));
+        loyaltyRewardUsed = true;
+        card.rewardReady = false;
+        card.completedCount = 0;
+        card.totalSpentInCycle = 0;
+        card.rewardCredit = 0;
+        card.redeemedCount += 1;
+        card.updatedAt = new Date().toISOString();
+        addAudit(
+          company.id,
+          'sistema',
+          'Tarjetero 15 pedidos',
+          'Premio 50% redimido',
+          `${customerName} redimió $${loyaltyDiscountAmount.toLocaleString('es-CO')} (50%) en ${body.restaurantName || 'restaurante'}.`
+        );
+      }
+    }
+
+    const totalAmount = Math.max(0, subtotal + deliveryFeeChargedToCustomer - discountAmount - loyaltyDiscountAmount + tipAmount);
     const paymentMethod = ['efectivo', 'nequi', 'transferencia', 'contraentrega'].includes(body.paymentMethod)
       ? body.paymentMethod
       : 'efectivo';
@@ -819,6 +1013,8 @@ app.post('/api/orders', rateLimit('orders', 25, 5 * 60000), async (req, res) => 
       items,
       subtotal,
       discountAmount,
+      loyaltyDiscountAmount,
+      loyaltyRewardUsed,
       tipAmount,
       deliveryFee: breakdown.finalDeliveryFee,
       totalAmount,
@@ -1013,6 +1209,7 @@ app.post('/api/orders/:orderId/action', (req, res) => {
         }
         c.location = { ...order.dropoffLocation, label: c.name };
       }
+      stampLoyaltyCard(order);
       addAudit(order.companyId, 'domiciliario', order.assignedCourierName || 'Domi', 'Pedido entregado', `${order.orderCode} finalizado.`);
       break;
     }
@@ -1245,6 +1442,17 @@ app.patch('/api/companies/:companyId', requireRole(['admin', 'gerente']), (req, 
   if (body.baseLocation) company.baseLocation = body.baseLocation;
   if (body.baseAddress) company.baseAddress = String(body.baseAddress).slice(0, 200);
   if (body.primaryColor) company.primaryColor = String(body.primaryColor).slice(0, 20);
+  if (typeof body.logoUrl === 'string') {
+    const cleanLogo = body.logoUrl.trim();
+    if (!cleanLogo) {
+      company.logoUrl = undefined;
+    } else if (
+      (cleanLogo.startsWith('data:image/') && cleanLogo.length <= 420000) ||
+      cleanLogo.startsWith('https://')
+    ) {
+      company.logoUrl = cleanLogo;
+    }
+  }
   if (actor.role === 'admin' && body.status && ['active', 'paused', 'blocked'].includes(body.status)) {
     company.status = body.status;
   }
@@ -1527,13 +1735,181 @@ app.post('/api/blocked', requireRole(['admin', 'gerente']), (req, res) => {
   res.status(201).json({ blocked: entity });
 });
 
-app.patch('/api/platform', requireRole(['admin']), (req, res) => {
-  const { country, currency } = req.body || {};
-  if (country) state.country = String(country).slice(0, 60);
-  if (currency) state.currency = String(currency).slice(0, 10).toUpperCase();
+app.patch('/api/restaurants/:restaurantId', requireRole(['admin', 'gerente', 'restaurante']), (req, res) => {
+  const actor = (req as Request & { sessionUser?: AuthSessionUser }).sessionUser!;
+  const rest = state.restaurants.find((r) => r.id === req.params.restaurantId);
+  if (!rest) return res.status(404).json({ error: 'Restaurante no encontrado.' });
+  if (actor.role !== 'admin' && actor.companyId !== rest.companyId) {
+    return res.status(403).json({ error: 'No tienes permiso sobre este restaurante.' });
+  }
+  if (actor.role === 'restaurante' && actor.entityId && actor.entityId !== rest.id) {
+    return res.status(403).json({ error: 'Solo puedes modificar tu propio restaurante.' });
+  }
+  const b = req.body || {};
+  if (typeof b.isOpen === 'boolean') rest.isOpen = b.isOpen;
+  if (typeof b.avgPrepMinutes === 'number' && Number.isFinite(b.avgPrepMinutes)) {
+    rest.avgPrepMinutes = Math.max(5, Math.min(120, Math.round(b.avgPrepMinutes)));
+  }
+  if (typeof b.description === 'string') rest.description = b.description.trim().slice(0, 260);
+  if (typeof b.address === 'string') rest.address = b.address.trim().slice(0, 200);
   persistState();
   broadcast({ type: 'state:sync', payload: sanitizeStateForClients() });
-  res.json({ country: state.country, currency: state.currency });
+  res.json({ restaurant: { ...rest, phonePrivate: 'OCULTO' } });
+});
+
+app.post('/api/restaurants/:restaurantId/menu', requireRole(['admin', 'gerente', 'restaurante']), (req, res) => {
+  const actor = (req as Request & { sessionUser?: AuthSessionUser }).sessionUser!;
+  const rest = state.restaurants.find((r) => r.id === req.params.restaurantId);
+  if (!rest) return res.status(404).json({ error: 'Restaurante no encontrado.' });
+  if (actor.role !== 'admin' && actor.companyId !== rest.companyId) {
+    return res.status(403).json({ error: 'No tienes permiso sobre este restaurante.' });
+  }
+  if (actor.role === 'restaurante' && actor.entityId && actor.entityId !== rest.id) {
+    return res.status(403).json({ error: 'Solo puedes editar tu propio menú.' });
+  }
+  const b = req.body || {};
+  const name = String(b.name || '').trim().slice(0, 80);
+  const price = Math.max(500, Math.round(Number(b.price || 0)));
+  if (!name || price <= 0) {
+    return res.status(400).json({ error: 'Nombre y precio mayor a 0 son obligatorios.' });
+  }
+  const rawImg = typeof b.image === 'string' ? b.image.trim() : '';
+  const image =
+    rawImg && ((rawImg.startsWith('data:image/') && rawImg.length <= 420000) || rawImg.startsWith('https://') || rawImg.startsWith('/'))
+      ? rawImg
+      : undefined;
+  const item: MenuItem = {
+    id: uid('m'),
+    name,
+    description: String(b.description || '').trim().slice(0, 220),
+    price,
+    category: String(b.category || 'Especiales').trim().slice(0, 40),
+    image,
+    available: b.available !== false,
+  };
+  rest.menu.push(item);
+  addAudit(rest.companyId, actor.role, actor.name, 'Plato añadido', `${rest.name}: ${item.name} ($${item.price.toLocaleString('es-CO')}).`);
+  persistState();
+  broadcast({ type: 'state:sync', payload: sanitizeStateForClients() });
+  res.status(201).json({ item });
+});
+
+app.patch('/api/restaurants/:restaurantId/menu/:itemId', requireRole(['admin', 'gerente', 'restaurante']), (req, res) => {
+  const actor = (req as Request & { sessionUser?: AuthSessionUser }).sessionUser!;
+  const rest = state.restaurants.find((r) => r.id === req.params.restaurantId);
+  if (!rest) return res.status(404).json({ error: 'Restaurante no encontrado.' });
+  if (actor.role !== 'admin' && actor.companyId !== rest.companyId) {
+    return res.status(403).json({ error: 'No tienes permiso sobre este restaurante.' });
+  }
+  if (actor.role === 'restaurante' && actor.entityId && actor.entityId !== rest.id) {
+    return res.status(403).json({ error: 'Solo puedes editar tu propio menú.' });
+  }
+  const item = rest.menu.find((m) => m.id === req.params.itemId);
+  if (!item) return res.status(404).json({ error: 'Plato no encontrado.' });
+  const b = req.body || {};
+  if (typeof b.name === 'string' && b.name.trim()) item.name = b.name.trim().slice(0, 80);
+  if (typeof b.description === 'string') item.description = b.description.trim().slice(0, 220);
+  if (typeof b.price === 'number' && Number.isFinite(b.price) && b.price >= 500) item.price = Math.round(b.price);
+  if (typeof b.category === 'string' && b.category.trim()) item.category = b.category.trim().slice(0, 40);
+  if (typeof b.available === 'boolean') item.available = b.available;
+  persistState();
+  broadcast({ type: 'state:sync', payload: sanitizeStateForClients() });
+  res.json({ item });
+});
+
+app.delete('/api/restaurants/:restaurantId/menu/:itemId', requireRole(['admin', 'gerente', 'restaurante']), (req, res) => {
+  const actor = (req as Request & { sessionUser?: AuthSessionUser }).sessionUser!;
+  const rest = state.restaurants.find((r) => r.id === req.params.restaurantId);
+  if (!rest) return res.status(404).json({ error: 'Restaurante no encontrado.' });
+  if (actor.role !== 'admin' && actor.companyId !== rest.companyId) {
+    return res.status(403).json({ error: 'No tienes permiso sobre este restaurante.' });
+  }
+  if (actor.role === 'restaurante' && actor.entityId && actor.entityId !== rest.id) {
+    return res.status(403).json({ error: 'Solo puedes editar tu propio menú.' });
+  }
+  const idx = rest.menu.findIndex((m) => m.id === req.params.itemId);
+  if (idx === -1) return res.status(404).json({ error: 'Plato no encontrado.' });
+  const [removed] = rest.menu.splice(idx, 1);
+  persistState();
+  broadcast({ type: 'state:sync', payload: sanitizeStateForClients() });
+  res.json({ removed });
+});
+
+// Experimental AI Menu Creator (3 photos + optional audio) — strictly gated by Admin toggle
+app.post(
+  '/api/restaurants/:restaurantId/ai-menu',
+  rateLimit('aimenu', 8, 5 * 60000),
+  express.json({ limit: '15mb' }),
+  requireRole(['admin', 'gerente', 'restaurante']),
+  async (req, res) => {
+    try {
+      if (state.aiMenuEnabled === false) {
+        return res.status(403).json({ error: 'El creador de menú con IA está desactivado por el administrador.' });
+      }
+      const actor = (req as Request & { sessionUser?: AuthSessionUser }).sessionUser!;
+      const rest = state.restaurants.find((r) => r.id === req.params.restaurantId);
+      if (!rest) return res.status(404).json({ error: 'Restaurante no encontrado.' });
+      if (actor.role !== 'admin' && actor.companyId !== rest.companyId) {
+        return res.status(403).json({ error: 'No tienes permiso sobre este restaurante.' });
+      }
+      if (actor.role === 'restaurante' && actor.entityId && actor.entityId !== rest.id) {
+        return res.status(403).json({ error: 'Solo puedes generar menú para tu propio restaurante.' });
+      }
+      const rawImages = Array.isArray(req.body?.images) ? req.body.images : [];
+      const images: MediaBlockInput[] = rawImages
+        .slice(0, 3)
+        .map((img: { mimeType?: string; base64Data?: string }) => ({
+          mimeType: String(img?.mimeType || 'image/jpeg').split(';')[0].trim(),
+          base64Data: String(img?.base64Data || '').replace(/^data:[^;]+;base64,/, '').trim(),
+        }))
+        .filter((img: MediaBlockInput) => img.mimeType.startsWith('image/') && img.base64Data.length > 50);
+
+      let audio: MediaBlockInput | null = null;
+      if (req.body?.audio && typeof req.body.audio === 'object') {
+        const mimeType = String(req.body.audio.mimeType || 'audio/webm').split(';')[0].trim();
+        const base64Data = String(req.body.audio.base64Data || '').replace(/^data:[^;]+;base64,/, '').trim();
+        if (mimeType.startsWith('audio/') && base64Data.length > 50) {
+          audio = { mimeType, base64Data };
+        }
+      }
+
+      const notes = String(req.body?.notes || '').trim().slice(0, 500);
+      if (images.length === 0 && !audio && !notes) {
+        return res.status(400).json({ error: 'Sube al menos una foto, graba un audio o escribe notas de tu menú.' });
+      }
+
+      const items = await generateMenuFromMedia({
+        restaurantName: rest.name,
+        restaurantCategory: rest.category,
+        images,
+        audio,
+        notes,
+      });
+
+      addAudit(
+        rest.companyId,
+        actor.role,
+        actor.name,
+        'Borrador IA generado',
+        `${rest.name}: ${items.length} platos creados (${images.length} fotos${audio ? ' + audio' : ''}).`
+      );
+      persistState();
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo generar el menú con IA.';
+      res.status(502).json({ error: msg });
+    }
+  }
+);
+
+app.patch('/api/platform', requireRole(['admin']), (req, res) => {
+  const { country, currency, aiMenuEnabled } = req.body || {};
+  if (country) state.country = String(country).slice(0, 60);
+  if (currency) state.currency = String(currency).slice(0, 10).toUpperCase();
+  if (typeof aiMenuEnabled === 'boolean') state.aiMenuEnabled = aiMenuEnabled;
+  persistState();
+  broadcast({ type: 'state:sync', payload: sanitizeStateForClients() });
+  res.json({ country: state.country, currency: state.currency, aiMenuEnabled: state.aiMenuEnabled !== false });
 });
 
 async function start() {

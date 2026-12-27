@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart,
   Bar,
@@ -84,6 +84,11 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
 
+  useEffect(() => {
+    setPricing(company.pricing);
+    setBaseAddress(company.baseAddress);
+  }, [company.id, company.pricing, company.baseAddress]);
+
   // Price proof comparison (Pasollano vs La Vanguardia)
   const [compareResult, setCompareResult] = useState<{
     near: PriceBreakdown | null;
@@ -104,6 +109,7 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
   const [blockName, setBlockName] = useState('');
   const [blockReason, setBlockReason] = useState('');
   const [pwdCourier, setPwdCourier] = useState<Courier | null>(null);
+  const [pwdRest, setPwdRest] = useState<Restaurant | null>(null);
   const [pwdEmail, setPwdEmail] = useState('');
   const [pwdValue, setPwdValue] = useState('');
   const [pwdError, setPwdError] = useState<string | null>(null);
@@ -423,13 +429,57 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Ubicación oficina / base</label>
-              <input
-                value={baseAddress}
-                onChange={(e) => setBaseAddress(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm"
-              />
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-8">
+                <label className="block text-xs font-semibold text-slate-500 mb-1">Ubicación oficina / base</label>
+                <input
+                  value={baseAddress}
+                  onChange={(e) => setBaseAddress(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="md:col-span-4 flex items-center gap-2">
+                {company.logoUrl ? (
+                  <img src={company.logoUrl} alt={company.name} className="h-9 w-9 rounded-xl object-cover border border-slate-200 dark:border-slate-700" />
+                ) : (
+                  <span
+                    className="h-9 w-9 rounded-xl flex items-center justify-center text-xs font-extrabold text-white shrink-0"
+                    style={{ backgroundColor: company.primaryColor }}
+                  >
+                    {company.logoText}
+                  </span>
+                )}
+                <label className="flex-1 text-center cursor-pointer rounded-xl border border-dashed border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-semibold hover:border-[#FF4D2D]">
+                  <span>{company.logoUrl ? 'Cambiar logo' : 'Subir logo empresa'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const img = new Image();
+                        img.onload = async () => {
+                          const scale = Math.min(1, 256 / Math.max(img.width, img.height));
+                          const canvas = document.createElement('canvas');
+                          canvas.width = Math.max(1, Math.round(img.width * scale));
+                          canvas.height = Math.max(1, Math.round(img.height * scale));
+                          const ctx = canvas.getContext('2d');
+                          if (!ctx) return;
+                          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                          await onUpdateCompany(company.id, { logoUrl: canvas.toDataURL('image/png') });
+                          setFeedbackMsg('Logo de empresa actualizado.');
+                          setTimeout(() => setFeedbackMsg(null), 3000);
+                        };
+                        img.src = String(reader.result);
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
@@ -839,6 +889,55 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
             </table>
           </div>
 
+          {/* Restaurant directory with login password assignment */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white">
+              Restaurantes aliados ({restaurants.length})
+            </div>
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-100 dark:border-slate-800 text-xs text-slate-500">
+                <tr>
+                  <th className="p-4">Restaurante</th>
+                  <th className="p-4">Estado</th>
+                  <th className="p-4">Correo login</th>
+                  <th className="p-4 text-right">Acceso</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {restaurants.map((r) => (
+                  <tr key={r.id}>
+                    <td className="p-4">
+                      <div className="font-semibold text-slate-900 dark:text-white">{r.name}</div>
+                      <div className="text-xs text-slate-500">{r.category} · {r.menu.length} platos</div>
+                    </td>
+                    <td className="p-4 text-xs font-semibold">
+                      <span className={r.isOpen ? 'text-emerald-600' : 'text-slate-400'}>
+                        {r.isOpen ? 'Abierto' : 'Cerrado'}
+                      </span>
+                    </td>
+                    <td className="p-4 text-xs text-slate-500">{r.loginEmail || 'Sin correo'}</td>
+                    <td className="p-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPwdRest(r);
+                          setPwdCourier(null);
+                          setPwdEmail(r.loginEmail || '');
+                          setPwdValue('');
+                          setPwdError(null);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold hover:border-[#FF4D2D]"
+                      >
+                        <KeyRound className="h-3 w-3 text-[#FF4D2D]" />
+                        <span>Clave</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
           {/* Block client form */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
             <h3 className="text-sm font-bold flex items-center gap-2">
@@ -972,17 +1071,22 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
         </div>
       )}
 
-      {pwdCourier && (
+      {(pwdCourier || pwdRest) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-sm rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between">
               <div className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <KeyRound className="h-4 w-4 text-[#FF4D2D]" />
-                <span>Acceso domi · {pwdCourier.name}</span>
+                <span>
+                  {pwdRest ? `Acceso local · ${pwdRest.name}` : `Acceso domi · ${pwdCourier?.name}`}
+                </span>
               </div>
               <button
                 type="button"
-                onClick={() => setPwdCourier(null)}
+                onClick={() => {
+                  setPwdCourier(null);
+                  setPwdRest(null);
+                }}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
@@ -998,7 +1102,7 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
                 type="email"
                 value={pwdEmail}
                 onChange={(e) => setPwdEmail(e.target.value)}
-                placeholder="Correo login del domiciliario"
+                placeholder={pwdRest ? 'Correo login del restaurante' : 'Correo login del domiciliario'}
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 outline-none"
               />
               <input
@@ -1012,7 +1116,10 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setPwdCourier(null)}
+                onClick={() => {
+                  setPwdCourier(null);
+                  setPwdRest(null);
+                }}
                 className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold"
               >
                 Cancelar
@@ -1025,17 +1132,20 @@ export const GerenteView: React.FC<GerenteViewProps> = ({
                     setPwdError('Ingresa un correo válido y una clave de mínimo 6 caracteres.');
                     return;
                   }
+                  const target = pwdRest || pwdCourier;
+                  if (!target) return;
                   try {
                     await onSetStaffPassword({
                       email: pwdEmail.trim().toLowerCase(),
                       password: pwdValue,
-                      name: pwdCourier.name,
-                      role: 'domiciliario',
+                      name: target.name,
+                      role: pwdRest ? 'restaurante' : 'domiciliario',
                       companyId: company.id,
-                      entityId: pwdCourier.id,
+                      entityId: target.id,
                     });
-                    setFeedbackMsg(`Clave actualizada para ${pwdCourier.name} (${pwdEmail.trim().toLowerCase()}).`);
+                    setFeedbackMsg(`Clave actualizada para ${target.name} (${pwdEmail.trim().toLowerCase()}).`);
                     setPwdCourier(null);
+                    setPwdRest(null);
                     setPwdValue('');
                     setTimeout(() => setFeedbackMsg(null), 3500);
                   } catch (err) {

@@ -65,7 +65,7 @@ export const PWAInstallButton: React.FC = () => {
       {showIOSGuide && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
           <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 p-6 border border-slate-200 dark:border-slate-800 shadow-xl">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">Instalar DomiYa en iPhone / iPad</h3>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">Instalar la app en iPhone / iPad</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
               1. Toca el botón <strong>Compartir</strong> en Safari.<br />
               2. Selecciona <strong>Añadir a pantalla de inicio</strong> para recibir alertas y abrir en pantalla completa.

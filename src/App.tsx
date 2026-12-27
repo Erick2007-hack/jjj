@@ -78,7 +78,8 @@ function isCompanyMembershipLive(company: Company | undefined, nowMs: number): b
 
 export default function App() {
   const [state, setState] = useState<PlatformState>(INITIAL_STATE);
-  // Session token and user stay strictly in React memory (never localStorage/sessionStorage).
+  const [stateReady, setStateReady] = useState(false);
+  // Session token is also backed by an HttpOnly cookie so page refreshes keep the user logged in.
   const [sessionUser, setSessionUser] = useState<AuthSessionUser | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
 
@@ -96,7 +97,9 @@ export default function App() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const wsRef = useRef<WebSocket | null>(null);
   const authTokenRef = useRef<string | null>(null);
+  const sessionUserRef = useRef<AuthSessionUser | null>(null);
   authTokenRef.current = authToken;
+  sessionUserRef.current = sessionUser;
 
   // Listen to Service Worker "Silenciar" notification action button
   useEffect(() => {
@@ -175,17 +178,39 @@ export default function App() {
     }
   }, [sessionUser, currentPath, navigate]);
 
-  // Load initial state from authoritative server & maintain live WebSocket
+  // Restore HttpOnly cookie session & load initial authoritative server state + live WebSocket
   useEffect(() => {
     let alive = true;
-    fetch('/api/state')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (alive && data && Array.isArray(data.companies)) {
-          setState(data);
+
+    const loadInitial = async () => {
+      try {
+        const meRes = await fetch('/api/auth/me', { credentials: 'include' });
+        if (alive && meRes.ok) {
+          const meData = await meRes.json().catch(() => null);
+          if (meData?.user) {
+            setSessionUser(meData.user);
+            if (meData.user.companySlug) setSelectedSlug(meData.user.companySlug);
+          }
         }
-      })
-      .catch(() => {});
+      } catch {
+        // Not logged in
+      }
+      try {
+        const stateRes = await fetch('/api/state', { credentials: 'include' });
+        if (alive && stateRes.ok) {
+          const data = await stateRes.json();
+          if (data && Array.isArray(data.companies)) {
+            setState(data);
+          }
+        }
+      } catch {
+        // Keep fallback
+      } finally {
+        if (alive) setStateReady(true);
+      }
+    };
+
+    loadInitial();
 
     let reconnectTimer: number | null = null;
     const connect = () => {
@@ -198,8 +223,10 @@ export default function App() {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'state:sync' && msg.payload) {
-            if (authTokenRef.current) {
-              fetch('/api/state', { headers: { Authorization: `Bearer ${authTokenRef.current}` } })
+            if (authTokenRef.current || sessionUserRef.current) {
+              const headers: Record<string, string> = {};
+              if (authTokenRef.current) headers.Authorization = `Bearer ${authTokenRef.current}`;
+              fetch('/api/state', { headers, credentials: 'include' })
                 .then((r) => (r.ok ? r.json() : null))
                 .then((data) => {
                   if (alive && data && Array.isArray(data.companies)) setState(data);
@@ -305,6 +332,7 @@ export default function App() {
       const res = await fetch(url, {
         method,
         headers,
+        credentials: 'include',
         body: body ? JSON.stringify(body) : undefined,
       });
       const data = await res.json().catch(() => ({}));
@@ -321,7 +349,10 @@ export default function App() {
       if (user.companySlug) {
         setSelectedSlug(user.companySlug);
       }
-      fetch('/api/state', { headers: { Authorization: `Bearer ${token}` } })
+      fetch('/api/state', {
+        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'include',
+      })
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (data && Array.isArray(data.companies)) setState(data);
@@ -338,6 +369,11 @@ export default function App() {
   );
 
   const handleSignOut = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    } catch {
+      // Ignore network error
+    }
     try {
       await signOutUser();
     } catch {
@@ -420,9 +456,34 @@ export default function App() {
                 navigate(`/${activeCompany.slug}`);
               }
             }}
-            className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
           >
-            Domi<span style={{ color: activeCompany.primaryColor }}>Ya</span>
+            {sessionUser?.role === 'admin' ? (
+              <>
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900">
+                  <Shield className="h-4 w-4" />
+                </span>
+                <span>Admin Central</span>
+              </>
+            ) : (
+              <>
+                {activeCompany.logoUrl ? (
+                  <img
+                    src={activeCompany.logoUrl}
+                    alt={activeCompany.name}
+                    className="h-8 w-8 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                  />
+                ) : (
+                  <span
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl text-xs font-extrabold text-white shrink-0 shadow-xs"
+                    style={{ backgroundColor: activeCompany.primaryColor }}
+                  >
+                    {activeCompany.logoText}
+                  </span>
+                )}
+                <span>{activeCompany.name}</span>
+              </>
+            )}
           </a>
 
           <div className="hidden md:flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">
@@ -525,6 +586,8 @@ export default function App() {
         {isLoginScreen ? (
           <UnifiedLoginView
             adminClaimed={Boolean(state.adminClaimed)}
+            stateReady={stateReady}
+            company={getPathSegment(currentPath) === 'ingresar' ? undefined : activeCompany}
             onAuthenticated={handleAuthenticated}
             onBackToClient={() => navigate(`/${activeCompany.slug}`)}
           />
@@ -550,6 +613,7 @@ export default function App() {
               restaurants={companyRestaurants}
               couriers={companyCouriers}
               orders={companyOrders}
+              loyaltyCards={state.loyaltyCards || []}
               darkMode={darkMode}
               onCreateOrder={handleCreateOrder}
               onOrderAction={handleOrderAction}
@@ -560,6 +624,7 @@ export default function App() {
           <AdminGeneralView
             country={state.country}
             currency={state.currency}
+            aiMenuEnabled={state.aiMenuEnabled !== false}
             darkMode={darkMode}
             companies={state.companies}
             sectors={state.sectors}
@@ -580,6 +645,9 @@ export default function App() {
             }}
             onUpdatePlatform={async (body) => {
               await apiCall('/api/platform', 'PATCH', body);
+            }}
+            onChangeMyPassword={async (newPassword) => {
+              await apiCall('/api/auth/change-password', 'POST', { newPassword });
             }}
             onCreateMembershipPlan={async (body) => {
               await apiCall('/api/membership-plans', 'POST', body);
@@ -635,9 +703,28 @@ export default function App() {
               company={activeCompany}
               restaurants={companyRestaurants}
               orders={companyOrders}
+              loyaltyCards={state.loyaltyCards || []}
+              aiMenuEnabled={state.aiMenuEnabled !== false}
               lockedEntityId={sessionUser.entityId}
               onOrderAction={handleOrderAction}
               onSendMessage={handleSendMessage}
+              onUpdateRestaurant={async (restaurantId, body) => {
+                await apiCall(`/api/restaurants/${restaurantId}`, 'PATCH', body);
+              }}
+              onAddMenuItem={async (restaurantId, body) => {
+                await apiCall(`/api/restaurants/${restaurantId}/menu`, 'POST', body);
+              }}
+              onUpdateMenuItem={async (restaurantId, itemId, body) => {
+                await apiCall(`/api/restaurants/${restaurantId}/menu/${itemId}`, 'PATCH', body);
+              }}
+              onDeleteMenuItem={async (restaurantId, itemId) => {
+                await apiCall(`/api/restaurants/${restaurantId}/menu/${itemId}`, 'DELETE');
+              }}
+              onGenerateAiMenu={async (restaurantId, body) => {
+                return (await apiCall(`/api/restaurants/${restaurantId}/ai-menu`, 'POST', body)) as {
+                  items: { name: string; description: string; price: number; category: string }[];
+                };
+              }}
             />
           </div>
         ) : (

@@ -539,6 +539,7 @@ export const INITIAL_ORDERS: DeliveryOrder[] = [
 export const INITIAL_STATE: PlatformState = {
   country: 'Colombia',
   currency: 'COP',
+  aiMenuEnabled: true,
   sectors: INITIAL_SECTORS,
   membershipPlans: INITIAL_MEMBERSHIP_PLANS,
   membershipLogs: INITIAL_MEMBERSHIP_LOGS,
@@ -546,12 +547,27 @@ export const INITIAL_STATE: PlatformState = {
   restaurants: INITIAL_RESTAURANTS,
   couriers: INITIAL_COURIERS,
   orders: INITIAL_ORDERS,
+  loyaltyCards: [
+    {
+      id: 'loy-seed-laura',
+      companyId: 'comp-villa-express',
+      restaurantId: 'rest-brasas-llano',
+      customerKey: 'laura pérez',
+      customerName: 'Laura Pérez',
+      completedCount: 12,
+      totalSpentInCycle: 498000,
+      rewardReady: false,
+      rewardCredit: 0,
+      redeemedCount: 1,
+      updatedAt: new Date(Date.now() - 3600000).toISOString(),
+    },
+  ],
   auditLogs: [
     {
       id: 'log-init-1',
       companyId: 'comp-villa-express',
       actorRole: 'sistema',
-      actorName: 'DomiYa Motor de Tarifas',
+      actorName: 'Motor de Tarifas',
       action: 'Calibración inicial',
       detail: 'Oficina Villa Bolívar activa con sectores heredados de Villavicencio (Pasollano, Centro, La Vanguardia, Porfía).',
       createdAt: new Date(Date.now() - 3600000).toISOString(),
